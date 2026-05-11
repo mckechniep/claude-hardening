@@ -66,6 +66,13 @@ process.stdin.on('data', chunk => {
   }
 });
 
+// Test-fixture paths get a narrower scan: real credentials are still blocked,
+// but the PEM private-key marker is allowed because test files routinely need
+// fake key blocks (parser tests, encryption fixtures, etc.). Real-format
+// patterns above (AWS, GitHub, etc.) still block in test paths.
+const TEST_PATH_PATTERN = /(?:^|\/)(?:__tests__|__fixtures__|tests?|spec|fixtures?|mocks?)\/|\.(?:test|spec|fixture)\.[a-z]+$/i;
+const FIXTURE_SAFE_PATTERN_NAMES = new Set(['PEM private key']);
+
 process.stdin.on('end', () => {
   let input;
   try {
@@ -86,8 +93,10 @@ process.stdin.on('end', () => {
   }
 
   const filePath = toolInput.file_path || '(unknown file)';
+  const isTestPath = TEST_PATH_PATTERN.test(filePath);
 
   for (const { name, pattern } of SECRET_PATTERNS) {
+    if (isTestPath && FIXTURE_SAFE_PATTERN_NAMES.has(name)) continue;
     if (pattern.test(content)) {
       process.stderr.write(
         '[secret-scan] BLOCKED: ' + name + ' detected in content\n' +

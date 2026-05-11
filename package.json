@@ -1,7 +1,7 @@
 {
   "name": "claude-hardening",
-  "version": "0.1.0",
-  "description": "Hardening kit for Claude Code — hooks that block destructive commands, control network egress, and protect credentials",
+  "version": "0.2.0",
+  "description": "Hardening kit for Claude Code — hooks that block destructive commands, control network egress, protect credentials, and inspect MCP tool calls",
   "license": "MIT",
   "engines": {
     "node": ">=18"

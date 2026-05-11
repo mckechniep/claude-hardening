@@ -3,6 +3,9 @@
 
   "sandboxMode": "standard",
 
+  "_sandboxUnshareNet_comment": "When true, Bash commands without a recognized network tool run in a fresh network namespace (no interfaces, no DNS). Defaults to false in standard mode and true in strict mode. Set explicitly here to override.",
+  "sandboxUnshareNet": false,
+
   "blockedDirs": [
     ".vault",
     "secrets"

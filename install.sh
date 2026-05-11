@@ -9,7 +9,10 @@ HOOKS_DIR="${CLAUDE_DIR}/scripts/hooks"
 SETTINGS="${CLAUDE_DIR}/settings.json"
 ALLOWLIST="${CLAUDE_DIR}/network-allowlist.json"
 FILE_POLICY="${CLAUDE_DIR}/file-access-policy.json"
+MCP_POLICY="${CLAUDE_DIR}/mcp-policy.json"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+HOOK_NAMES=(sandbox-exec deny-destructive network-egress git-guard file-access secret-scan mcp-guard audit-log)
 
 echo "Claude Code Hardening Kit"
 echo "========================="
@@ -49,7 +52,7 @@ echo "[1/7] Creating directories..."
 mkdir -p "$HOOKS_DIR"
 
 echo "[2/7] Installing hook scripts..."
-for hook in sandbox-exec deny-destructive network-egress git-guard file-access secret-scan audit-log; do
+for hook in "${HOOK_NAMES[@]}"; do
   cp "$SCRIPT_DIR/hooks/${hook}.js" "$HOOKS_DIR/${hook}.js"
   echo "  -> $HOOKS_DIR/${hook}.js"
 done
@@ -69,6 +72,7 @@ else
 {
   "_comment": "File access policy for claude-hardening. See README for full options.",
   "sandboxMode": "standard",
+  "sandboxUnshareNet": false,
   "blockedDirs": [],
   "blockedFiles": [],
   "blockedAbsolute": [],
@@ -79,27 +83,54 @@ EOF
   echo "  -> $FILE_POLICY"
 fi
 
+if [ -f "$MCP_POLICY" ]; then
+  echo "  -> $MCP_POLICY already exists — skipping (won't overwrite)"
+else
+  cp "$SCRIPT_DIR/mcp-policy.example.json" "$MCP_POLICY"
+  echo "  -> $MCP_POLICY"
+fi
+
 echo "[4/7] Configuring settings.json..."
 if [ ! -f "$SETTINGS" ]; then
   # No settings.json — create one with all hooks
   sed "s|CLAUDE_DIR|${CLAUDE_DIR}|g" "$SCRIPT_DIR/settings.example.json" > "$SETTINGS"
   echo "  -> Created $SETTINGS with all security hooks"
 else
-  # settings.json exists — check if hooks are already present
-  if grep -q "deny-destructive" "$SETTINGS" 2>/dev/null; then
-    echo "  -> Hooks already present in $SETTINGS — skipping"
+  # settings.json exists — check which hardening hook IDs are already present
+  # and offer to merge in any that are missing. Idempotent: re-running after
+  # an upgrade picks up newly-added hooks like mcp-guard without duplicating
+  # anything.
+  EXPECTED_IDS="pre:bash:sandbox-exec pre:bash:deny-destructive pre:bash:network-egress pre:bash:git-guard pre:file:file-access pre:file:secret-scan pre:mcp:mcp-guard post:all:audit-log"
+  MISSING_IDS=""
+  for id in $EXPECTED_IDS; do
+    if ! grep -q "\"id\": \"${id}\"" "$SETTINGS" 2>/dev/null; then
+      MISSING_IDS="${MISSING_IDS}${id} "
+    fi
+  done
+
+  if [ -z "$MISSING_IDS" ]; then
+    echo "  -> All hardening hooks already present in $SETTINGS — skipping"
   else
     echo ""
-    echo "  Found existing $SETTINGS without hardening hooks."
+    if grep -q "deny-destructive\|sandbox-exec" "$SETTINGS" 2>/dev/null; then
+      echo "  Existing $SETTINGS has some hardening hooks but is missing:"
+    else
+      echo "  Found existing $SETTINGS without hardening hooks."
+    fi
+    for id in $MISSING_IDS; do echo "    - $id"; done
     echo ""
-    read -rp "  Merge hardening hooks into existing settings.json? [y/N] " merge_answer
+    read -rp "  Merge missing hooks into settings.json? [y/N] " merge_answer
     if [[ "$merge_answer" =~ ^[Yy]$ ]]; then
       # Back up before touching anything
       backup="${SETTINGS}.backup.$(date +%Y%m%d%H%M%S)"
       cp "$SETTINGS" "$backup"
       echo "  -> Backed up to $backup"
 
-      # Merge using node — deduplicates by hook id, preserves everything else
+      # Merge using node — deduplicates by hook id AND by the underlying
+      # hardening script filename. The script-name check catches the legacy
+      # case where prior versions installed entries without `id` fields, so
+      # re-running this installer doesn't create duplicate entries pointing
+      # at the same hook script.
       # Paths passed via process.argv to avoid shell interpolation issues
       EXAMPLE=$(sed "s|CLAUDE_DIR|${CLAUDE_DIR}|g" "$SCRIPT_DIR/settings.example.json")
       node -e "
@@ -112,23 +143,36 @@ else
         if (!existing.hooks.PreToolUse) existing.hooks.PreToolUse = [];
         if (!existing.hooks.PostToolUse) existing.hooks.PostToolUse = [];
 
-        const existingIds = new Set([
-          ...existing.hooks.PreToolUse.map(h => h.id).filter(Boolean),
-          ...existing.hooks.PostToolUse.map(h => h.id).filter(Boolean),
-        ]);
+        function scriptNames(entry) {
+          const names = new Set();
+          for (const h of (entry.hooks || [])) {
+            const cmd = h.command || '';
+            const m = cmd.match(/scripts\/hooks\/([a-z0-9-]+)\.js/g) || [];
+            for (const hit of m) names.add(hit);
+          }
+          return names;
+        }
 
-        let added = 0;
-        for (const hook of (incoming.hooks.PreToolUse || [])) {
-          if (!existingIds.has(hook.id)) {
-            existing.hooks.PreToolUse.push(hook);
-            existingIds.add(hook.id);
-            added++;
+        const existingIds = new Set();
+        const existingScripts = new Set();
+        for (const phase of ['PreToolUse', 'PostToolUse']) {
+          for (const entry of existing.hooks[phase]) {
+            if (entry.id) existingIds.add(entry.id);
+            for (const s of scriptNames(entry)) existingScripts.add(s);
           }
         }
-        for (const hook of (incoming.hooks.PostToolUse || [])) {
-          if (!existingIds.has(hook.id)) {
-            existing.hooks.PostToolUse.push(hook);
+
+        let added = 0;
+        for (const phase of ['PreToolUse', 'PostToolUse']) {
+          for (const hook of (incoming.hooks[phase] || [])) {
+            if (existingIds.has(hook.id)) continue;
+            const scripts = scriptNames(hook);
+            let overlap = false;
+            for (const s of scripts) if (existingScripts.has(s)) { overlap = true; break; }
+            if (overlap) continue;
+            existing.hooks[phase].push(hook);
             existingIds.add(hook.id);
+            for (const s of scripts) existingScripts.add(s);
             added++;
           }
         }
@@ -173,7 +217,7 @@ fi
 
 echo "[6/7] Verifying hook scripts..."
 all_ok=true
-for hook in sandbox-exec deny-destructive network-egress git-guard file-access secret-scan audit-log; do
+for hook in "${HOOK_NAMES[@]}"; do
   if node --check "$HOOKS_DIR/${hook}.js" 2>/dev/null; then
     echo "  -> ${hook}.js OK"
   else
@@ -200,10 +244,11 @@ fi
 
 echo ""
 echo "Done. Installed:"
-echo "  Hooks:    $HOOKS_DIR/"
-echo "  Allowlist: $ALLOWLIST"
-echo "  Policy:   $FILE_POLICY"
-echo "  Settings: $SETTINGS"
+echo "  Hooks:      $HOOKS_DIR/"
+echo "  Allowlist:  $ALLOWLIST"
+echo "  File policy: $FILE_POLICY"
+echo "  MCP policy: $MCP_POLICY"
+echo "  Settings:   $SETTINGS"
 echo ""
 echo "Quick customization:"
 echo "  Network domains  — edit $ALLOWLIST"

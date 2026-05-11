@@ -39,7 +39,49 @@ process.stdin.on('end', () => {
     process.exit(0);
   }
 
-  const normalized = cmd.replace(/\s+/g, ' ');
+  // Defensive normalization for common bypass tricks:
+  //   - drop backslash-newline line continuations
+  //   - collapse whitespace (and tabs that look like spaces)
+  //   - iteratively strip paired single/double quotes that wrap any
+  //     non-quote content. After this, `r''m -rf /`, `"r""m" -rf /`,
+  //     `"rm" -rf /`, and `r"m" -rf /` all reduce to `rm -rf /`.
+  // We do NOT do full shell parsing — that's the sandbox's job. This just
+  // closes the cheapest evasion holes against the regex tier.
+  let normalized = cmd
+    .replace(/\\\r?\n/g, ' ')
+    .replace(/\s+/g, ' ');
+  for (let i = 0; i < 4; i++) {
+    const next = normalized.replace(/(["'])([^"']*)\1/g, '$2');
+    if (next === normalized) break;
+    normalized = next;
+  }
+
+  // Surface flag for obfuscation indicators. We still run the regex tiers
+  // against the literal command — the obfuscation check just adds a
+  // STOP+escalate path when the command appears to be hiding intent.
+  // Only fire on eval/base64-decode forms that actually execute something:
+  // a quote, dollar-paren, or backtick after the keyword. Plain `eval` /
+  // `base64 -d` mentioned inside a HEREDOC or commit message stays clean.
+  const obfuscation = [
+    { pattern: /(?:^|[;&|]|\s)eval\s+["'$`]/, desc: 'eval invoked with quoted/substituted argument' },
+    { pattern: /\bbase64\s+(-d|--decode|-D)\b[^|]*\|\s*(sh|bash|zsh|node|python|ruby|perl)\b/, desc: 'base64 decode piped to shell' },
+    { pattern: /\bxxd\s+-r\b[^|]*\|\s*(sh|bash|zsh|node|python|ruby|perl)\b/, desc: 'hex decode piped to shell' },
+    { pattern: /\b(printf|echo)\s+['"][\\x][0-9a-f][^|]*\|\s*(sh|bash|zsh)/i, desc: 'hex/escape payload piped to shell' },
+    { pattern: /\$\([^)]*(curl|wget|base64\s+(-d|--decode))[^)]*\)/, desc: 'command substitution with network/decode primitive' },
+    { pattern: /`[^`]*(curl|wget|base64\s+(-d|--decode))[^`]*`/, desc: 'backtick substitution with network/decode primitive' },
+  ];
+
+  for (const rule of obfuscation) {
+    if (rule.pattern.test(normalized)) {
+      process.stderr.write(
+        '[deny-destructive] STOPPED: ' + rule.desc + '\n' +
+        'Command: ' + cmd.substring(0, 200) + '\n' +
+        'Disguised intent. Run it yourself if legitimate:\n' +
+        '  ! ' + cmd.substring(0, 300) + '\n'
+      );
+      process.exit(2);
+    }
+  }
 
   // ── TIER 1: HARD BLOCK ──────────────────────────────────────────────
   // These are never legitimate when run by an AI agent autonomously.

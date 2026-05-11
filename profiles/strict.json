@@ -1,18 +1,7 @@
 {
-  "_comment": "Strict profile — maximum restrictions. Suitable for untrusted code, security reviews, or when running Claude in production environments.",
+  "_comment": "Strict profile — maximum restrictions. Read-only filesystem base, network namespace isolation for non-network commands, audit on Read too.",
   "hooks": {
     "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"CLAUDE_DIR/scripts/hooks/sandbox-exec.js\""
-          }
-        ],
-        "description": "Sandbox Bash commands via bwrap (strict mode — read-only base, writable allowlist)",
-        "id": "pre:bash:sandbox-exec"
-      },
       {
         "matcher": "Bash",
         "hooks": [
@@ -21,7 +10,7 @@
             "command": "node \"CLAUDE_DIR/scripts/hooks/deny-destructive.js\""
           }
         ],
-        "description": "Block destructive commands",
+        "description": "Block destructive commands and obfuscated payloads",
         "id": "pre:bash:deny-destructive"
       },
       {
@@ -67,6 +56,28 @@
         ],
         "description": "Block writes containing credential patterns",
         "id": "pre:file:secret-scan"
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"CLAUDE_DIR/scripts/hooks/mcp-guard.js\""
+          }
+        ],
+        "description": "Inspect MCP tool inputs for sensitive paths, disallowed URLs, and embedded credentials",
+        "id": "pre:mcp:mcp-guard"
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"CLAUDE_DIR/scripts/hooks/sandbox-exec.js\""
+          }
+        ],
+        "description": "Sandbox Bash via bwrap, strict mode (read-only base + network namespace isolation)",
+        "id": "pre:bash:sandbox-exec"
       }
     ],
     "PostToolUse": [
