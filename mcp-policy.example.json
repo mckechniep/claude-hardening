@@ -1,0 +1,5 @@
+{
+  "_comment": "MCP guard policy. Default behavior is allow + param inspect (URLs checked against network-allowlist, paths against file-access-policy, content against secret patterns). Add explicit per-tool denies or escape hatches below. Patterns are JavaScript regex matched against the full tool name (e.g. 'mcp__claude_ai_Supabase__execute_sql').",
+  "blockTools": [],
+  "allowTools": []
+}

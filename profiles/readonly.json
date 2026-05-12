@@ -34,6 +34,17 @@
         ],
         "description": "Block access to sensitive files even in read-only mode",
         "id": "pre:file:file-access"
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"CLAUDE_DIR/scripts/hooks/mcp-guard.js\""
+          }
+        ],
+        "description": "Inspect MCP tool inputs even in read-only mode",
+        "id": "pre:mcp:mcp-guard"
       }
     ]
   }

@@ -20,6 +20,15 @@
  *     - Blocked dirs still hidden via tmpfs
  *     - Destructive commands (rm, dd, etc.) can only affect writable paths
  *
+ * Optional network namespace isolation:
+ *   sandboxUnshareNet: false (default standard) / true (default strict)
+ *     When enabled, commands that do not contain a recognized network tool
+ *     run inside a fresh network namespace (no interfaces, no DNS). This
+ *     defeats disguised egress such as `eval $(echo Y3VybA== | base64 -d) ...`
+ *     because the network stack is empty at the kernel level. Commands that
+ *     do contain a recognized network tool keep network access so the
+ *     network-egress hook can gate them by domain allowlist.
+ *
  * Falls back to pass-through when bwrap is not available, letting the
  * regex-based file-access.js hook provide best-effort protection.
  *
@@ -132,6 +141,29 @@ function resolveWritablePaths(policy) {
   return [...new Set(all)];
 }
 
+// ── Network tool detection ──────────────────────────────────────────
+// Commands that legitimately need network access. When sandboxUnshareNet
+// is enabled, these commands keep network so the network-egress hook can
+// gate them by allowlist. Anything else gets an empty network namespace.
+
+const NETWORK_TOOL_PATTERN = new RegExp([
+  '\\b(curl|wget|nc|ncat|netcat|ssh|scp|sftp|rsync|ftp|telnet)\\b',
+  '\\bgit\\s+(clone|fetch|pull|push|ls-remote)\\b',
+  '\\b(npm|yarn|pnpm|npx|pnpx)\\s+(install|i\\b|add|update|upgrade|publish|ci|exec|create)',
+  '\\b(pip|pip3|pipx|poetry|uv)\\s+(install|download|upgrade|fetch|sync|add)',
+  '\\bcargo\\s+(install|update|fetch|publish|add)',
+  '\\bgo\\s+(get|install|mod\\s+download)',
+  '\\b(brew|apt|apt-get|apk|dnf|yum|pacman|zypper)\\s+(install|update|upgrade|fetch|add)',
+  '\\b(gem|bundle)\\s+(install|update|fetch|push)',
+  '\\b(gh|hub)\\s+',
+  '\\b(docker|podman|kubectl|helm)\\s+(pull|push|login|fetch)',
+  '\\b(aws|gcloud|az|terraform|tofu)\\s+',
+].join('|'));
+
+function commandNeedsNetwork(cmd) {
+  return NETWORK_TOOL_PATTERN.test(cmd);
+}
+
 // ── Sandbox command builder ─────────────────────────────────────────
 
 function buildSandboxCommandSafe(originalCmd, policy) {
@@ -162,6 +194,20 @@ function buildSandboxCommandSafe(originalCmd, policy) {
 
   parts.push('--dev', '/dev');
   parts.push('--proc', '/proc');
+
+  // Network namespace isolation. Enabled by default in strict mode; opt-in
+  // otherwise. When the command has no recognized network tool we drop into
+  // a fresh net namespace — disguised egress like `eval $(echo ... | base64
+  // -d)` fails at the kernel because there are no interfaces. Commands that
+  // do have a network tool keep network and flow through network-egress.
+  const unshareNetDefault = mode === 'strict';
+  const unshareNetEnabled = typeof policy.sandboxUnshareNet === 'boolean'
+    ? policy.sandboxUnshareNet
+    : unshareNetDefault;
+
+  if (unshareNetEnabled && !commandNeedsNetwork(originalCmd)) {
+    parts.push('--unshare-net');
+  }
 
   // Resolve symlinks to real targets and dedup before emitting mount args.
   // Critical on WSL2 where credential dirs are often symlinked to /mnt/c/...

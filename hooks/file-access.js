@@ -75,41 +75,84 @@ const DEFAULT_BLOCKED_ABSOLUTE = [
 // Shell commands that take file path arguments. Captures the argument after
 // the command name and optional flags (tokens starting with -).
 const FILE_COMMANDS = [
-  'cat', 'head', 'tail', 'less', 'more', 'tac', 'nl',
-  'cp', 'mv', 'ln',
-  'vim', 'vi', 'nano', 'emacs',
+  // Pagers and viewers
+  'cat', 'head', 'tail', 'less', 'more', 'tac', 'nl', 'bat',
+  // Copy/move/link
+  'cp', 'mv', 'ln', 'install', 'rsync',
+  // Editors
+  'vim', 'vi', 'nano', 'emacs', 'helix', 'hx',
+  // Source
   'source', '\\.',
+  // Perm/ownership
   'chmod', 'chown', 'chgrp',
-  'stat', 'file', 'wc',
-  'diff', 'cmp',
-  'tar', 'zip', 'unzip', 'gzip', 'gunzip',
-  'base64',
-  'openssl',
-  'gpg',
+  // Inspection
+  'stat', 'file', 'wc', 'du',
+  // Compare
+  'diff', 'cmp', 'colordiff', 'delta',
+  // Archive
+  'tar', 'zip', 'unzip', 'gzip', 'gunzip', 'bzip2', '7z', 'xz', 'zstd',
+  // Encoders / crypto
+  'base64', 'openssl', 'gpg', 'age',
+  // Text processing that reads files as positional args
+  'awk', 'gawk', 'sed', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack',
+  'sort', 'uniq', 'cut', 'paste', 'tr', 'join', 'comm',
+  'jq', 'yq', 'xq',
+  // Scripting interpreters when invoked on a file
+  'python', 'python3', 'node', 'deno', 'bun', 'ruby', 'perl', 'php',
+  'lua', 'tclsh', 'sh', 'bash', 'zsh', 'fish',
+  // Walkers
+  'find', 'fd', 'tree',
 ];
 
 const FILE_CMD_PATTERN = new RegExp(
   '\\b(' + FILE_COMMANDS.join('|') + ')\\s+' +
-  '(?:-[a-zA-Z0-9]+\\s+)*' +   // skip flags
-  '([~/.][^\\s;|&><]+)',        // capture path-like argument
+  '(?:-[a-zA-Z0-9]+(?:=[^\\s]*)?\\s+)*' +   // skip short flags w/ optional =val
+  '(?:--[a-zA-Z0-9-]+(?:=[^\\s]*)?\\s+)*' +  // skip long flags w/ optional =val
+  '([~/.][^\\s;|&><()`$]+)',                  // capture path-like argument
+  'g'
+);
+
+// Catch path-like tokens anywhere in the command. Conservative — only
+// triggers on paths under always-sensitive prefixes. Avoids false positives
+// on `echo "the dir is ~/foo"` while still catching `awk ~/.ssh/id_rsa`
+// or `head -c 100 ~/.aws/credentials` where the file token doesn't follow
+// a recognized command name (e.g. piped via xargs, fed by find -exec).
+const SENSITIVE_PATH_PATTERN = new RegExp(
+  '(?<=^|[\\s;|&"\\\'()`$])' +                                 // word-start boundary
+  '(~(?:\\/[^\\s;|&><()\\\'"`$]+)?' +                           // ~ or ~/...
+  '|/etc/(?:passwd|shadow|sudoers|master\\.passwd)' +           // system creds
+  '|/root/[^\\s;|&><()\\\'"`$]+' +                              // anything in /root
+  '|/(?:home|Users)/[^/\\s]+/\\.(?:ssh|aws|gnupg|azure|gcloud|kube|docker)[^\\s;|&><()\\\'"`$]*' +
+  ')',
   'g'
 );
 
 function extractPathsFromBash(cmd) {
   const paths = [];
-  let match;
-  // Reset lastIndex for global regex
-  FILE_CMD_PATTERN.lastIndex = 0;
-  while ((match = FILE_CMD_PATTERN.exec(cmd)) !== null) {
-    const p = match[2].replace(/^~/, os.homedir());
-    paths.push(p);
+
+  for (const m of cmd.matchAll(FILE_CMD_PATTERN)) {
+    paths.push(m[2].replace(/^~/, os.homedir()));
   }
-  // Also catch redirection targets: > /path, >> /path, < /path
-  const redirectPattern = /[<>]+\s*([~/.][^\s;|&><]+)/g;
-  while ((match = redirectPattern.exec(cmd)) !== null) {
-    const p = match[1].replace(/^~/, os.homedir());
-    paths.push(p);
+
+  // Redirection targets: > /path, >> /path, < /path, 2> /path
+  const redirectPattern = /(?:^|\s)\d*[<>]+\s*([~/.][^\s;|&><()`$]+)/g;
+  for (const m of cmd.matchAll(redirectPattern)) {
+    paths.push(m[1].replace(/^~/, os.homedir()));
   }
+
+  // Always-sensitive path tokens anywhere in the command
+  for (const m of cmd.matchAll(SENSITIVE_PATH_PATTERN)) {
+    paths.push(m[1].replace(/^~/, os.homedir()));
+  }
+
+  // Recurse into command substitutions: $(...) and `...`
+  for (const m of cmd.matchAll(/\$\(([^()]*)\)/g)) {
+    for (const p of extractPathsFromBash(m[1])) paths.push(p);
+  }
+  for (const m of cmd.matchAll(/`([^`]*)`/g)) {
+    for (const p of extractPathsFromBash(m[1])) paths.push(p);
+  }
+
   return paths;
 }
 

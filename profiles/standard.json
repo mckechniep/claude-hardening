@@ -7,21 +7,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"CLAUDE_DIR/scripts/hooks/sandbox-exec.js\""
-          }
-        ],
-        "description": "Sandbox Bash commands via bwrap (standard mode — credential dirs blocked)",
-        "id": "pre:bash:sandbox-exec"
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
             "command": "node \"CLAUDE_DIR/scripts/hooks/deny-destructive.js\""
           }
         ],
-        "description": "Block destructive commands (rm -rf /, sudo, force push, etc.)",
+        "description": "Block destructive commands (rm -rf /, sudo, force push, obfuscated payloads)",
         "id": "pre:bash:deny-destructive"
       },
       {
@@ -67,6 +56,28 @@
         ],
         "description": "Block writes containing credential patterns",
         "id": "pre:file:secret-scan"
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"CLAUDE_DIR/scripts/hooks/mcp-guard.js\""
+          }
+        ],
+        "description": "Inspect MCP tool inputs for sensitive paths, disallowed URLs, and embedded credentials",
+        "id": "pre:mcp:mcp-guard"
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"CLAUDE_DIR/scripts/hooks/sandbox-exec.js\""
+          }
+        ],
+        "description": "Sandbox Bash via bwrap, standard mode (credential dirs hidden via tmpfs)",
+        "id": "pre:bash:sandbox-exec"
       }
     ],
     "PostToolUse": [

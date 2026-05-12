@@ -9,6 +9,7 @@ HOOKS_DIR="${CLAUDE_DIR}/scripts/hooks"
 SETTINGS="${CLAUDE_DIR}/settings.json"
 ALLOWLIST="${CLAUDE_DIR}/network-allowlist.json"
 FILE_POLICY="${CLAUDE_DIR}/file-access-policy.json"
+MCP_POLICY="${CLAUDE_DIR}/mcp-policy.json"
 AUDIT_LOG="${CLAUDE_DIR}/audit.log"
 
 HOOK_FILES=(
@@ -18,6 +19,7 @@ HOOK_FILES=(
   git-guard.js
   file-access.js
   secret-scan.js
+  mcp-guard.js
   audit-log.js
 )
 
@@ -29,6 +31,7 @@ HOOK_IDS=(
   "pre:bash:git-guard"
   "pre:file:file-access"
   "pre:file:secret-scan"
+  "pre:mcp:mcp-guard"
   "post:all:audit-log"
 )
 
@@ -112,7 +115,7 @@ if [ -n "$latest_backup" ]; then
   fi
 else
   # No backup found — surgically remove hook entries by ID
-  if [ -f "$SETTINGS" ] && grep -q "deny-destructive\|sandbox-exec\|network-egress\|git-guard\|file-access\|secret-scan\|audit-log" "$SETTINGS" 2>/dev/null; then
+  if [ -f "$SETTINGS" ] && grep -q "deny-destructive\|sandbox-exec\|network-egress\|git-guard\|file-access\|secret-scan\|mcp-guard\|audit-log" "$SETTINGS" 2>/dev/null; then
     echo "  -> No backup found. Removing hardening hooks from settings.json..."
     remove_hooks_from_settings
   else
@@ -124,7 +127,7 @@ fi
 
 echo "[3/4] Config files..."
 
-for cfg_file in "$ALLOWLIST" "$FILE_POLICY"; do
+for cfg_file in "$ALLOWLIST" "$FILE_POLICY" "$MCP_POLICY"; do
   if [ -f "$cfg_file" ]; then
     echo ""
     read -rp "  Remove $cfg_file? [y/N] " cfg_answer

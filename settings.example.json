@@ -6,21 +6,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"CLAUDE_DIR/scripts/hooks/sandbox-exec.js\""
-          }
-        ],
-        "description": "Sandbox Bash commands via bwrap (OS-level filesystem protection)",
-        "id": "pre:bash:sandbox-exec"
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
             "command": "node \"CLAUDE_DIR/scripts/hooks/deny-destructive.js\""
           }
         ],
-        "description": "Block destructive commands (rm -rf /, sudo, force push, etc.)",
+        "description": "Block destructive commands (rm -rf /, sudo, force push, obfuscated payloads)",
         "id": "pre:bash:deny-destructive"
       },
       {
@@ -66,6 +55,28 @@
         ],
         "description": "Block writes containing credential patterns (API keys, tokens, private keys)",
         "id": "pre:file:secret-scan"
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"CLAUDE_DIR/scripts/hooks/mcp-guard.js\""
+          }
+        ],
+        "description": "Inspect MCP tool inputs for sensitive paths, disallowed URLs, and embedded credentials",
+        "id": "pre:mcp:mcp-guard"
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"CLAUDE_DIR/scripts/hooks/sandbox-exec.js\""
+          }
+        ],
+        "description": "Sandbox Bash commands via bwrap (runs LAST so other hooks see the original command)",
+        "id": "pre:bash:sandbox-exec"
       }
     ],
     "PostToolUse": [

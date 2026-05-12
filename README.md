@@ -8,7 +8,7 @@
 
 ## What it does
 
-Seven hooks that intercept tool calls before or after the agent executes them:
+Eight hooks that intercept tool calls before or after the agent executes them. The kit covers Bash, the file tools (Read/Write/Edit/Glob), and MCP server tools — so an agent can't trivially route around the kit by switching from `curl` to `mcp__fetch__get`.
 
 ### PreToolUse hooks
 
@@ -17,10 +17,12 @@ Seven hooks that intercept tool calls before or after the agent executes them:
 | Mode | Behavior |
 |---|---|
 | `standard` (default) | Filesystem is read-write. Credential directories (`.ssh`, `.aws`, `.gnupg`, etc.) are replaced with empty tmpfs overlays. The agent can work normally but cannot access sensitive files regardless of how the command is structured — variable expansion, encoding, subshells, and aliasing are all ineffective because protection is at the OS level, not regex. |
-| `strict` | Filesystem is read-only by default. Only `writablePaths` (+ the project directory) are writable. Credential directories are still hidden. Disguised destructive commands like `rm -rf ~` hit a read-only filesystem and fail. |
+| `strict` | Filesystem is read-only by default. Only `writablePaths` (+ the project directory) are writable. Credential directories are still hidden. Disguised destructive commands like `rm -rf ~` hit a read-only filesystem and fail. Network namespace isolation defaults ON in strict mode — commands without a recognized network tool run in a fresh netns (no interfaces, no DNS), so `eval $(echo Y3VybA== | base64 -d) ...` fails at the kernel. |
+
+`sandboxUnshareNet` (boolean) lets you opt in (or out) per profile. Recognized network tools — `curl`, `wget`, `nc`, `ssh`, `rsync`, `git clone/fetch/pull/push`, `npm install`, `pip install`, `cargo install`, `gh`, `aws`, `gcloud`, etc. — keep network so `network-egress` can gate them by allowlist.
 
 Falls back to regex-based protection when bwrap is not available.
-Config: `~/.claude/file-access-policy.json` (`sandboxMode`, `writablePaths`)
+Config: `~/.claude/file-access-policy.json` (`sandboxMode`, `sandboxUnshareNet`, `writablePaths`)
 
 **deny-destructive** — blocks dangerous shell commands
 
@@ -28,6 +30,9 @@ Config: `~/.claude/file-access-policy.json` (`sandboxMode`, `writablePaths`)
 |---|---|---|
 | Hard block | `rm -rf /`, `mkfs`, `dd if=`, fork bombs, `shred`, `wipefs` | Permanently blocked — never safe for autonomous execution |
 | Warn + stop | `sudo`, `git push --force`, `git reset --hard`, `chmod 777`, `kill -9`, `reboot`, `shutdown` | Blocked with instructions for the user to run it manually |
+| Obfuscation | `eval "..."`, `base64 -d`, `xxd -r`, `printf '\xNN...'`, `$(curl ...)`, `` `wget ...` `` | Blocked — disguised intent flagged before regex tier runs |
+
+Quotes are normalized before pattern matching: `r''m -rf /`, `"r""m" -rf /`, and `"rm" -rf /` all reduce to `rm -rf /` and trip the same hard-block rule.
 
 **network-egress** — blocks outbound network requests to unknown domains
 
@@ -64,7 +69,7 @@ Config: `~/.claude/file-access-policy.json` (`sandboxMode`, `writablePaths`)
 | `.netrc`, `.git-credentials`, `.npmrc`, `.pypirc` | Blocked |
 | Normal project files | Pass through |
 
-Applies to **Bash, Read, Write, Edit, and Glob** tool calls. For Bash, extracts file paths from common commands (`cat`, `head`, `tail`, `cp`, `mv`, etc.) as a regex fallback when bwrap is unavailable.
+Applies to **Bash, Read, Write, Edit, and Glob** tool calls. For Bash, extracts file paths from a broad command list (`cat`, `head`, `awk`, `grep`, `rg`, `find`, `sed`, `jq`, scripting interpreters, archive tools, encoders, etc.) and recurses into `$(...)` and backtick command substitutions. A separate catch-all detects sensitive-prefix paths (`~/.ssh`, `~/.aws`, `/etc/passwd`, etc.) regardless of which command they appear after.
 Config: `~/.claude/file-access-policy.json`
 
 **secret-scan** — scans file content before it is written to disk
@@ -76,12 +81,25 @@ Config: `~/.claude/file-access-policy.json`
 | OpenAI / Anthropic API keys (`sk-...`) | Blocked |
 | Slack tokens (`xoxb-...`, `xoxp-...`) | Blocked |
 | Stripe keys (`sk_live_...`, `sk_test_...`) | Blocked |
-| PEM private key blocks | Blocked |
+| PEM private key blocks | Blocked in source files; allowed in test fixtures (`__tests__/`, `fixtures/`, `*.test.*`, etc.) |
 | Hardcoded `password = "..."` patterns | Blocked |
 | Database connection strings with credentials | Blocked |
 | `process.env.MY_SECRET` references | Passes through |
 
-Applies to **Write and Edit** tool calls.
+Applies to **Write and Edit** tool calls. Real-format keys (AWS, GitHub, Stripe, etc.) still block in test paths — only the PEM marker is allowed because parser/encryption tests legitimately need fake key blocks.
+
+**mcp-guard** — inspects MCP tool inputs
+
+| Param shape | Check |
+|---|---|
+| URL-like (`url`, `uri`, `endpoint`, `webhook`, `href`, ...) | Validated against `network-allowlist.json` — non-allowlisted domains blocked |
+| Path-like (`path`, `file_path`, `filename`, `dir`, ...) | Validated against `file-access-policy.json` — sensitive paths blocked |
+| Content-like (`content`, `body`, `text`, `query`, `sql`, `observations`, ...) | Scanned with `secret-scan` regex — credential patterns blocked |
+| Tool name pattern matches `mcp-policy.json` `blockTools` | Blocked outright before param inspection |
+| Tool name pattern matches `mcp-policy.json` `allowTools` | Skipped (explicit escape hatch) |
+
+Walks nested objects and string arrays. Closes the gap where an agent could route around Bash and file hooks by using MCP servers (database connectors, web fetchers, memory stores, Notion/Slack/Linear writes) for the same exfiltration or destructive intent.
+Config: `~/.claude/mcp-policy.json` (optional, default posture is allow + param inspect)
 
 ### PostToolUse hooks
 
@@ -102,8 +120,8 @@ cd claude-hardening
 
 The installer:
 1. Checks for Node.js 18+ and bubblewrap (bwrap)
-2. Copies all seven hook scripts to `~/.claude/scripts/hooks/`
-3. Creates `~/.claude/network-allowlist.json` and `~/.claude/file-access-policy.json` (won't overwrite)
+2. Copies all eight hook scripts to `~/.claude/scripts/hooks/`
+3. Creates `~/.claude/network-allowlist.json`, `~/.claude/file-access-policy.json`, and `~/.claude/mcp-policy.json` (won't overwrite)
 4. Configures `~/.claude/settings.json` — offers to **merge** hooks if the file already exists (backs up first, deduplicates by hook id)
 5. Offers to copy the `CLAUDE.md` template to your project (never overwrites)
 6. Syntax-checks each hook with Node.js
@@ -117,30 +135,32 @@ Requires Node.js 18+. Bubblewrap recommended: `sudo apt install bubblewrap`
 npm test
 ```
 
-Runs 55 tests covering every hook — sandbox rewrites, pass/fail rules, edge cases, and allow-list behavior.
+Runs 100+ tests covering every hook — sandbox rewrites, network namespace isolation, MCP param inspection, pass/fail rules, edge cases, and allow-list behavior.
 
 ## Files
 
 ```
 claude-hardening/
 ├── hooks/
-│   ├── sandbox-exec.js              # bwrap sandbox (OS-level filesystem protection)
-│   ├── deny-destructive.js          # Destructive shell command deny list
+│   ├── sandbox-exec.js              # bwrap sandbox (filesystem + optional netns isolation)
+│   ├── deny-destructive.js          # Destructive shell commands + obfuscation detector
 │   ├── network-egress.js            # Network egress allowlist control
 │   ├── git-guard.js                 # Git branch protection
-│   ├── file-access.js               # Sensitive file path protection (+ Bash fallback)
-│   ├── secret-scan.js               # Credential pattern detection
+│   ├── file-access.js               # Sensitive file path protection (+ extended Bash fallback)
+│   ├── secret-scan.js               # Credential pattern detection (test-path aware)
+│   ├── mcp-guard.js                 # MCP tool input inspection
 │   └── audit-log.js                 # Session audit trail (PostToolUse)
 ├── profiles/
 │   ├── standard.json                # All hooks, sandbox in standard mode
-│   ├── strict.json                  # All hooks, sandbox in strict mode + Read audit
+│   ├── strict.json                  # All hooks, sandbox in strict mode + netns isolation + Read audit
 │   └── readonly.json                # Blocks all Bash and file writes
 ├── templates/
 │   └── CLAUDE.md                    # Behavioral guardrails for agents
 ├── tests/
-│   └── run-tests.js                 # 55 tests across all hooks
+│   └── run-tests.js                 # 100+ tests across all hooks
 ├── network-allowlist.example.json   # Default trusted domains
 ├── file-access-policy.example.json  # File access + sandbox policy template
+├── mcp-policy.example.json          # MCP allow/block lists template
 ├── settings.example.json            # Example settings.json with all hooks
 ├── package.json                     # npm test entry point
 ├── install.sh                       # Installer script
@@ -158,9 +178,11 @@ After install, your `~/.claude/` will contain:
 │   ├── git-guard.js
 │   ├── file-access.js
 │   ├── secret-scan.js
+│   ├── mcp-guard.js
 │   └── audit-log.js
 ├── network-allowlist.json
 ├── file-access-policy.json
+├── mcp-policy.json
 ├── audit.log                        # Created on first session
 └── settings.json
 ```
@@ -169,11 +191,11 @@ After install, your `~/.claude/` will contain:
 
 Pre-built permission levels in `profiles/`:
 
-| Profile | Sandbox | Bash | Writes | Network | File reads | Audit |
-|---|---|---|---|---|---|---|
-| `standard.json` | Standard (credential dirs hidden) | Guarded | Secret-scanned | Allowlisted | Sensitive blocked | Yes |
-| `strict.json` | Strict (read-only base) | Guarded | Secret-scanned | Allowlisted | Sensitive blocked | Yes (incl. reads) |
-| `readonly.json` | — | Blocked | Blocked | — | Sensitive blocked | No |
+| Profile | Sandbox | Bash | Writes | Network | File reads | MCP | Audit |
+|---|---|---|---|---|---|---|---|
+| `standard.json` | Standard (credential dirs hidden) | Guarded | Secret-scanned | Allowlisted | Sensitive blocked | Param-inspected | Yes |
+| `strict.json` | Strict (read-only base + netns isolation) | Guarded | Secret-scanned | Allowlisted | Sensitive blocked | Param-inspected | Yes (incl. reads) |
+| `readonly.json` | — | Blocked | Blocked | — | Sensitive blocked | Param-inspected | No |
 
 To apply a profile, merge its contents into `~/.claude/settings.json`.
 
@@ -214,6 +236,7 @@ Edit `~/.claude/file-access-policy.json` to configure both the file-access hook 
 ```json
 {
   "sandboxMode": "standard",
+  "sandboxUnshareNet": false,
   "blockedDirs": [
     ".vault",
     "secrets"
@@ -234,10 +257,32 @@ Edit `~/.claude/file-access-policy.json` to configure both the file-access hook 
 ```
 
 - `sandboxMode` — `"standard"` (credential dirs hidden, filesystem read-write) or `"strict"` (read-only base, only `writablePaths` are writable)
+- `sandboxUnshareNet` — when true, Bash commands without a recognized network tool run in a fresh network namespace (no interfaces, no DNS). Defaults to `false` in standard mode and `true` in strict mode. Set explicitly to override per profile.
 - `blockedDirs` — additional directories to block (relative to `~` or absolute)
 - `blockedFiles` — additional filename regex patterns to block
 - `allowedPaths` — explicit escape hatch for paths you intentionally need access to
 - `writablePaths` — directories the agent can write to in strict mode (the project directory is always writable). Supports `$HOME` and `~` prefixes.
+
+## Customizing MCP policy
+
+Edit `~/.claude/mcp-policy.json` to add explicit allow/block rules on top of the default param inspection:
+
+```json
+{
+  "blockTools": [
+    "mcp__.*__execute_sql$",
+    "mcp__.*__delete_.*"
+  ],
+  "allowTools": [
+    "mcp__plugin_ecc_context7__.*"
+  ]
+}
+```
+
+- `blockTools` — JS regex patterns matched against the full MCP tool name. Matches are blocked outright, no param inspection.
+- `allowTools` — JS regex patterns that **skip** param inspection entirely. Use sparingly for high-trust internal MCP servers where the default inspection would create too many false positives.
+
+Default posture (empty file or no file): allow + param inspect. URLs are checked against `network-allowlist.json`, paths against `file-access-policy.json`, and content fields against the same regex patterns used by `secret-scan`.
 
 ### Sandbox modes explained
 
@@ -282,32 +327,46 @@ Add to ~/.claude/network-allowlist.json if trusted, or run it yourself:
 | SSH/SCP to unknown hosts | Yes | network-egress |
 | Dynamic/variable URLs | Yes | network-egress |
 | Fork bombs / disk destruction | Yes | deny-destructive |
-| Reading credential files (.ssh, .aws, .env) | Yes | **sandbox-exec** (OS-level) + file-access (regex fallback) |
+| Reading credential files (.ssh, .aws, .env) | Yes | **sandbox-exec** (OS-level) + file-access (regex fallback, broad command list, substitution-aware) |
 | Shell indirection to read credentials | Yes | **sandbox-exec** (OS-level — immune to encoding, variables, subshells) |
+| Quote-wrapped destructive commands (`"r""m" -rf /`) | Yes | deny-destructive (iterative quote normalization) |
+| Base64 / hex / eval obfuscation | Yes (regex tier) | deny-destructive (obfuscation rules) |
+| Disguised egress via subshell (`eval $(echo Y3VybA== \| base64 -d) ...`) | Yes (strict) | **sandbox-exec** `--unshare-net` kills the kernel-level network stack for non-network commands |
 | Disguised destructive writes | Yes (strict) | **sandbox-exec** strict mode (read-only filesystem) |
-| Writing secrets / API keys to files | Yes | secret-scan |
+| Writing secrets / API keys to files | Yes | secret-scan (test-path aware) |
+| Reading credentials via MCP file tools | Yes | **mcp-guard** (path param inspection) |
+| Exfiltration via MCP web/db/notion tools | Yes | **mcp-guard** (URL allowlist + secret scan on params) |
+| Destructive SQL via MCP execute_sql | Yes (configurable) | mcp-guard `blockTools` regex |
 | Session audit trail | Yes | audit-log |
 | DNS tunneling | No | — |
-| Non-shell exfiltration via MCP tools | No | — |
-| Secrets leaked through stdout/response | No | — |
+| Secrets leaked through tool stdout/response | No | — |
+| Non-MCP plugin tool calls with arbitrary names | Partial | mcp-guard only matches `mcp__*` — custom non-MCP plugins need their own matcher |
 
-The sandbox hook (`sandbox-exec.js`) operates at the OS level via bubblewrap, making it immune to shell indirection attacks (base64 encoding, variable expansion, subshells, aliasing). The other hooks use regex-based text analysis — effective against unintentional leaks and basic prompt injection, but bypassable by sophisticated evasion. Both layers run together for defense in depth.
+The sandbox hook (`sandbox-exec.js`) operates at the OS level via bubblewrap, making it immune to shell indirection attacks (base64 encoding, variable expansion, subshells, aliasing). The other hooks use regex-based text analysis — effective against unintentional leaks and basic prompt injection, but bypassable by sophisticated evasion. The MCP guard adds the same three regex layers (URL allowlist, path block, secret scan) to MCP server tool calls so an agent can't bypass by switching tool surfaces. All layers run together for defense in depth.
 
 ## Roadmap
 
 Ideas under consideration for future releases:
 
-### v0.2.0
+### v0.3.0
 
 **Rate limiting** — detect repeated blocked attempts within a session. If an agent hammers a blocked command pattern (e.g., retrying `sudo` or probing different exfiltration domains), escalate from a per-call block to a session-level warning or halt. Useful for catching prompt injection loops that brute-force past individual denials.
-
-**MCP tool interception** — extend hook coverage beyond Bash and file tools to MCP server tool calls. Currently, an agent could use an MCP tool (e.g., a database connector or HTTP client) to exfiltrate data without triggering network-egress or file-access hooks. This would add a configurable matcher layer for MCP tool names and their parameters.
-
-**Obfuscation detection** — catch base64-encoded commands (`echo dW5hbWU= | base64 -d | sh`), hex-encoded payloads, and multi-stage shell evasion patterns. The current deny-destructive hook inspects the literal command string, which means encoded or aliased invocations can bypass it.
 
 **Audit log viewer** — a CLI command (`npx claude-hardening audit`) that parses `~/.claude/audit.log` and outputs a human-readable summary: commands run, files touched, blocks triggered, session timeline. Makes post-session review practical without manually reading JSONL.
 
 **CI integration** — a test harness that runs the full hook suite in CI (GitHub Actions, etc.) so that changes to hook logic or allowlists are validated before deployment. Includes a matrix of known-good and known-bad inputs for regression testing.
+
+**MCP audit + dry-run mode** — log every MCP call (tool name + redacted params) and surface a per-server activity report. Useful for tightening `mcp-policy.json` based on real usage instead of guesses.
+
+**Tool response scanning** — currently the kit gates inputs. A `PostToolUse` scanner could check tool *responses* for secrets the agent has just pulled from external systems, flagging when a credential is in flight regardless of how it got there.
+
+### Done in v0.2.0
+
+- ✅ **MCP tool interception** (`mcp-guard.js`) — closes the gap where agents could exfiltrate or destruct via MCP servers without touching Bash or file tools.
+- ✅ **Obfuscation detection** in `deny-destructive` — catches base64 decode pipes, eval substitution, hex/escape payloads, and command-substitution wrappers around network/eval primitives. Quote-wrapped destructive commands are normalized before matching.
+- ✅ **Network namespace isolation** (`--unshare-net`) — strict-mode sandbox now drops non-network commands into an empty netns, defeating disguised egress that doesn't go through `curl`/`wget` (e.g., a Node script's `fetch()`).
+- ✅ **Extended Bash path extraction** — file-access now recognizes `awk`/`sed`/`grep`/`rg`/`find`/`jq`/scripting interpreters and recurses into `$(...)` and backtick substitutions.
+- ✅ **Test-fixture false-positive fix** — PEM markers in `__tests__/`, `fixtures/`, and `*.test.*` paths pass through; real-format credential patterns still block everywhere.
 
 ## Uninstall
 
