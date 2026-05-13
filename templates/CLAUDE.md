@@ -28,6 +28,7 @@ It complements the hook-layer enforced by claude-hardening.
 - Only read and modify files within the project directory unless the operator explicitly grants broader access.
 - Do not make outbound network requests to domains not in `~/.claude/network-allowlist.json`.
 - Do not install global system packages. Use project-local package managers (`npm install`, `pip install -r requirements.txt`, etc.).
+- MCP server tool calls (Notion, Supabase, GitHub, web fetchers, database connectors, memory stores, etc.) are inspected against the same policies — credential patterns, sensitive paths, and non-allowlisted URLs inside tool parameters will be blocked. Do not attempt to route around the Bash or file restrictions by switching to an MCP server.
 
 ## Escalation
 

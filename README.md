@@ -135,7 +135,7 @@ Requires Node.js 18+. Bubblewrap recommended: `sudo apt install bubblewrap`
 npm test
 ```
 
-Runs 100+ tests covering every hook — sandbox rewrites, network namespace isolation, MCP param inspection, pass/fail rules, edge cases, and allow-list behavior.
+Runs 107 tests covering every hook — sandbox rewrites, network namespace isolation, MCP param inspection, pass/fail rules, edge cases, and allow-list behavior.
 
 ## Files
 
@@ -367,6 +367,8 @@ Ideas under consideration for future releases:
 - ✅ **Network namespace isolation** (`--unshare-net`) — strict-mode sandbox now drops non-network commands into an empty netns, defeating disguised egress that doesn't go through `curl`/`wget` (e.g., a Node script's `fetch()`).
 - ✅ **Extended Bash path extraction** — file-access now recognizes `awk`/`sed`/`grep`/`rg`/`find`/`jq`/scripting interpreters and recurses into `$(...)` and backtick substitutions.
 - ✅ **Test-fixture false-positive fix** — PEM markers in `__tests__/`, `fixtures/`, and `*.test.*` paths pass through; real-format credential patterns still block everywhere.
+- ✅ **WSL2 symlink hardening** — credential directories that are symlinked to the Windows side (`/mnt/c/Users/<name>/.azure`, `.gcloud`, `.kube`, etc.) are now resolved via `realpath` before `--tmpfs` mounts are emitted, and the sandbox infers Windows user bases to overlay credential dirs that exist on the Windows side too. Previously a `~/.azure` symlinked across the WSL boundary could bypass the tmpfs overlay because the kernel followed the link past the mount point.
+- ✅ **Design-token false-positive fix** — `file-access` no longer flags source files like `tokens.css`, `secrets.ts`, or `apikeys.py` as credential stores. The credential-name regex now requires a config/data extension (`.json`, `.yaml`, `.env`, `.txt`, `.cfg`, `.conf`, `.ini`, `.toml`, `.xml`), so design-system files and modules with credential-shaped names pass through while real credential files like `tokens.json` and `secrets.env` still block.
 
 ## Uninstall
 
@@ -376,7 +378,7 @@ cd claude-hardening
 ```
 
 The uninstaller:
-1. Removes all 7 hook scripts from `~/.claude/scripts/hooks/`
+1. Removes all 8 hook scripts from `~/.claude/scripts/hooks/`
 2. Restores `settings.json` from the backup created during install (or surgically removes just the hardening hooks if no backup exists, preserving your other settings)
 3. Asks whether to remove config files (`network-allowlist.json`, `file-access-policy.json`)
 4. Asks whether to remove audit logs
