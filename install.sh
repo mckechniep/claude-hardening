@@ -5,7 +5,9 @@ set -euo pipefail
 # Installs all security hooks into ~/.claude.
 
 CLAUDE_DIR="${HOME}/.claude"
-HOOKS_DIR="${CLAUDE_DIR}/scripts/hooks"
+SCRIPTS_DIR="${CLAUDE_DIR}/scripts"
+HOOKS_DIR="${SCRIPTS_DIR}/hooks"
+LIB_DIR="${SCRIPTS_DIR}/lib"
 SETTINGS="${CLAUDE_DIR}/settings.json"
 ALLOWLIST="${CLAUDE_DIR}/network-allowlist.json"
 FILE_POLICY="${CLAUDE_DIR}/file-access-policy.json"
@@ -13,6 +15,7 @@ MCP_POLICY="${CLAUDE_DIR}/mcp-policy.json"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 HOOK_NAMES=(sandbox-exec deny-destructive network-egress git-guard file-access secret-scan mcp-guard audit-log)
+CLI_SCRIPTS=(test-domain allow-domain)
 
 echo "Claude Code Hardening Kit"
 echo "========================="
@@ -48,16 +51,41 @@ else
 fi
 echo ""
 
-echo "[1/7] Creating directories..."
-mkdir -p "$HOOKS_DIR"
+echo "[1/8] Creating directories..."
+mkdir -p "$HOOKS_DIR" "$LIB_DIR"
 
-echo "[2/7] Installing hook scripts..."
+echo "[2/8] Installing hook scripts..."
 for hook in "${HOOK_NAMES[@]}"; do
   cp "$SCRIPT_DIR/hooks/${hook}.js" "$HOOKS_DIR/${hook}.js"
   echo "  -> $HOOKS_DIR/${hook}.js"
 done
 
-echo "[3/7] Installing config files..."
+echo "[3/8] Installing operator CLI scripts..."
+# Back up + overwrite. Operator customizations are recoverable via the
+# timestamped .bak file. The shared lib has no backup since it's the
+# canonical implementation — divergence would break the hook contract.
+for script in "${CLI_SCRIPTS[@]}"; do
+  src="$SCRIPT_DIR/scripts/${script}.js"
+  dst="$SCRIPTS_DIR/${script}.js"
+  if [ -f "$dst" ] && ! cmp -s "$src" "$dst"; then
+    backup="${dst}.bak.$(date +%Y%m%d%H%M%S)"
+    cp "$dst" "$backup"
+    echo "  -> Existing $dst differs from kit version; backed up to $backup"
+  fi
+  cp "$src" "$dst"
+  chmod +x "$dst"
+  echo "  -> $dst"
+done
+cp "$SCRIPT_DIR/scripts/lib/domain-match.js" "$LIB_DIR/domain-match.js"
+echo "  -> $LIB_DIR/domain-match.js"
+
+echo ""
+echo "  CLI usage (add these aliases to ~/.zshrc or ~/.bashrc):"
+echo "    alias test-domain='node $SCRIPTS_DIR/test-domain.js'"
+echo "    alias allow-domain='node $SCRIPTS_DIR/allow-domain.js'"
+echo ""
+
+echo "[4/8] Installing config files..."
 if [ -f "$ALLOWLIST" ]; then
   echo "  -> $ALLOWLIST already exists — skipping (won't overwrite)"
 else
@@ -90,7 +118,7 @@ else
   echo "  -> $MCP_POLICY"
 fi
 
-echo "[4/7] Configuring settings.json..."
+echo "[5/8] Configuring settings.json..."
 if [ ! -f "$SETTINGS" ]; then
   # No settings.json — create one with all hooks
   sed "s|CLAUDE_DIR|${CLAUDE_DIR}|g" "$SCRIPT_DIR/settings.example.json" > "$SETTINGS"
@@ -188,7 +216,7 @@ else
   fi
 fi
 
-echo "[5/7] CLAUDE.md template..."
+echo "[6/8] CLAUDE.md template..."
 # Offer to copy the behavioral template — never overwrite an existing CLAUDE.md
 if [ -n "${PROJECT_DIR:-}" ] && [ -d "$PROJECT_DIR" ]; then
   target="$PROJECT_DIR/CLAUDE.md"
@@ -215,7 +243,7 @@ else
   echo "     Copy it manually: cp templates/CLAUDE.md /path/to/your/project/CLAUDE.md"
 fi
 
-echo "[6/7] Verifying hook scripts..."
+echo "[7/8] Verifying hook scripts..."
 all_ok=true
 for hook in "${HOOK_NAMES[@]}"; do
   if node --check "$HOOKS_DIR/${hook}.js" 2>/dev/null; then
@@ -232,7 +260,7 @@ if [ "$all_ok" = false ]; then
   exit 1
 fi
 
-echo "[7/7] Sandbox status..."
+echo "[8/8] Sandbox status..."
 if [ "$BWRAP_AVAILABLE" = true ]; then
   echo "  -> bwrap sandbox: ACTIVE"
   echo "  -> Sandbox mode: standard (configure in $FILE_POLICY)"

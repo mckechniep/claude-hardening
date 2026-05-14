@@ -135,7 +135,7 @@ Requires Node.js 18+. Bubblewrap recommended: `sudo apt install bubblewrap`
 npm test
 ```
 
-Runs 170 tests covering every hook — sandbox rewrites, network and PID namespace isolation, MCP param inspection, hardening-kit self-protection, hash-chained audit log, DoH provider warnings, expanded destructive and credential coverage, pass/fail rules, edge cases, and allow-list behavior.
+Runs 184 tests covering every hook — sandbox rewrites, network and PID namespace isolation, MCP param inspection, hardening-kit self-protection, hash-chained audit log, DoH provider warnings, expanded destructive and credential coverage, the operator CLI (test-domain + allow-domain), pass/fail rules, edge cases, and allow-list behavior.
 
 ## Files
 
@@ -151,6 +151,10 @@ claude-hardening/
 │   ├── mcp-guard.js                 # MCP tool input inspection (param-shape + content scan)
 │   └── audit-log.js                 # Hash-chained session audit trail (PostToolUse)
 ├── scripts/
+│   ├── test-domain.js               # CLI: check whether a domain would be allowed
+│   ├── allow-domain.js              # CLI: add a domain to network-allowlist.json
+│   ├── lib/
+│   │   └── domain-match.js          # Shared domain-matching logic (used by both CLIs)
 │   └── verify-audit.js              # CLI: walk audit log chain, report tampering
 ├── profiles/
 │   ├── standard.json                # All hooks, sandbox in standard mode
@@ -398,6 +402,101 @@ is renamed to `audit.log.1`, the new `audit.log`'s first entry still chains
 forward from the last entry of the rotated file. Run the verifier without
 arguments and it checks both files.
 
+## Operator CLI: managing the allowlist
+
+Two helper scripts ship with the kit and install to `~/.claude/scripts/`.
+Both share the canonical matcher in `~/.claude/scripts/lib/domain-match.js`,
+so what they say matches what the `network-egress.js` hook does at runtime.
+
+### test-domain — check before you add
+
+```bash
+node ~/.claude/scripts/test-domain.js example.com [more.example.com ...]
+```
+
+Reports whether each domain would be allowed by your current
+`network-allowlist.json`, and (for allowed ones) which entry matched:
+
+```
+✓ ALLOWED  github.com  (exact match)
+✓ ALLOWED  api.github.com  (subdomain of github.com)
+✗ BLOCKED  attacker.example  (no matching entry)
+```
+
+Exits 0 if every domain is allowed, 1 if any is blocked. Useful in scripts:
+
+```bash
+test-domain api.foo.com && curl https://api.foo.com/...
+```
+
+### allow-domain — add to the allowlist (idempotent)
+
+```bash
+node ~/.claude/scripts/allow-domain.js example.com [more.example.com ...]
+```
+
+Adds one or more domains. Idempotent: if a domain is already covered (exact
+match or via subdomain match against an existing parent), it's skipped with
+a note. The resulting allowlist is sorted alphabetically. The previous file
+is backed up to `network-allowlist.json.bak.<timestamp>` before writing.
+
+```
+Allowlist: /home/you/.claude/network-allowlist.json
+Currently has 38 entries.
+
+Already covered (no change needed):
+  • api.github.com  (subdomain of github.com)
+
+To add:
+  + pypi.org
+
+Add 1 domain(s) to allowlist? [y/N]
+```
+
+Flags:
+
+| Flag | Effect |
+|---|---|
+| `-y`, `--yes` | Skip confirmation prompt (good for scripts) |
+| `--dry-run` | Show the plan; write nothing |
+| `-h`, `--help` | Usage |
+
+**Wildcard input is rewritten.** `allow-domain '*.foo.com'` is treated as
+`allow-domain foo.com` because the matcher already includes all subdomains
+of any listed entry. The script tells you what it did:
+
+```
+Wildcard rewrites (matcher already covers subdomains):
+  • *.foo.com → foo.com
+```
+
+(Quote the wildcard so your shell doesn't try to glob it: `'*.foo.com'` in
+zsh and bash, or just type the bare parent `foo.com` — same end result.)
+
+### Recommended shell aliases
+
+Add to your `~/.zshrc` or `~/.bashrc` so you can call the tools by name:
+
+```bash
+alias test-domain='node ~/.claude/scripts/test-domain.js'
+alias allow-domain='node ~/.claude/scripts/allow-domain.js'
+```
+
+Reload your shell (`source ~/.zshrc`) and you're set. From there:
+
+```bash
+test-domain api.foo.com         # check
+allow-domain api.foo.com        # add (with confirm)
+allow-domain --yes api.foo.com  # add silently
+```
+
+You can also invoke them via npm scripts from the repo:
+
+```bash
+npm run test-domain -- api.foo.com
+npm run allow-domain -- --yes api.foo.com
+```
+
 ## Roadmap
 
 Ideas under consideration for future releases. See [CHANGELOG.md](CHANGELOG.md)
@@ -417,6 +516,10 @@ explicit coverage statement.
 **Tool response scanning** — currently the kit gates inputs. A `PostToolUse` scanner could check tool *responses* for secrets the agent has just pulled from external systems, flagging when a credential is in flight regardless of how it got there.
 
 **macOS sandbox profile** — port the bwrap-equivalent isolation to Apple's native sandboxing mechanism so macOS users get OS-level protection, not just the regex tier.
+
+### Done in v0.3.1
+
+- ✅ **Operator CLI for the allowlist** — `scripts/test-domain.js` (read-only checker) and `scripts/allow-domain.js` (idempotent adder with subdomain dedup, wildcard rewrite, backup-on-write, `--dry-run`, `--yes`). Both ship with the kit and install to `~/.claude/scripts/`. Lowers friction of keeping the allowlist tight, which is itself a security win.
 
 ### Done in v0.3.0
 

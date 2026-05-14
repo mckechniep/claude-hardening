@@ -4,6 +4,45 @@ All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [SemVer](https://semver.org/).
 
+## [0.3.1] — 2026-05-14
+
+Operator ergonomics — additive only, no policy changes.
+
+### Added
+
+- **`scripts/test-domain.js`** — CLI that reports whether a given domain
+  would be allowed by the current `network-allowlist.json`, and which
+  entry matched (exact or subdomain). Exit 0 if all domains pass, 1 if
+  any are blocked. Suitable for scripts: `test-domain api.foo.com && curl ...`.
+- **`scripts/allow-domain.js`** — CLI that adds one or more domains to the
+  allowlist. Idempotent (skips already-covered exact and subdomain matches),
+  sorts the result alphabetically, creates a timestamped backup before
+  writing, supports `--yes` (skip confirmation) and `--dry-run` (preview
+  only). Wildcard input like `*.foo.com` is rewritten to `foo.com` since
+  the matcher already includes subdomains of any listed parent.
+- **`scripts/lib/domain-match.js`** — shared matching library used by both
+  CLIs and tests. Carries a drift warning that `hooks/network-egress.js`
+  intentionally inlines the same logic to avoid require dependencies on the
+  security-critical path.
+- **`install.sh`** now installs the three CLI files to `~/.claude/scripts/`
+  (and `~/.claude/scripts/lib/`). Existing personal copies are backed up
+  to `*.bak.<timestamp>` before being overwritten with the kit version,
+  matching how `settings.json` upgrades work.
+- **`uninstall.sh`** now removes the CLI scripts and shared lib (with a
+  note that `*.bak.*` files are kept and can be cleaned up manually).
+- **`package.json`** scripts: `npm run test-domain` and `npm run allow-domain`
+  for invoking the CLIs from the repo without aliases.
+- **README "Operator CLI" section** — documents both tools, usage,
+  recommended aliases, and the wildcard-rewrite convention.
+
+### Tests
+
+Test count: **184** (up from 170). 14 new tests cover both CLIs:
+exact/subdomain match exit codes, mixed-input behavior, idempotent adds,
+wildcard rewrite, backup creation, dry-run no-op, alphabetical sort,
+preserves other allowlist fields (allowLocalhost, etc.), invalid-domain
+validation, usage error.
+
 ## [0.3.0] — 2026-05-14
 
 This release closes the audit findings from v0.2.0: meta-attack on the kit

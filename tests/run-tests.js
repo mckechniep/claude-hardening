@@ -1536,6 +1536,182 @@ test('verifier detects entry deletion (prev mismatch)', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+// v0.3.1 — operator CLI: scripts/test-domain.js + scripts/allow-domain.js
+// ─────────────────────────────────────────────────────────────────────────────
+
+console.log('\nscripts/test-domain.js + scripts/allow-domain.js (operator CLI)');
+
+const SCRIPTS_DIR = path.join(__dirname, '..', 'scripts');
+
+// Each test gets an isolated $HOME with a seeded allowlist + the shared lib
+// copied in so the script's `require('./lib/domain-match')` resolves against
+// the script's actual location (the repo's scripts/ dir).
+function withTempAllowlist(initial, fn) {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'allow-domain-test-'));
+  fs.mkdirSync(path.join(tmpHome, '.claude'), { recursive: true });
+  const allowlistPath = path.join(tmpHome, '.claude/network-allowlist.json');
+  fs.writeFileSync(allowlistPath, JSON.stringify(initial, null, 2) + '\n');
+  const env = { ...process.env, HOME: tmpHome };
+  try {
+    return fn({ tmpHome, env, allowlistPath });
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+}
+
+function runCli(scriptName, args, env, stdin = '') {
+  const r = spawnSync('node', [path.join(SCRIPTS_DIR, scriptName), ...args], {
+    encoding: 'utf8',
+    env,
+    input: stdin,
+    timeout: 5000,
+  });
+  return { exitCode: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+}
+
+// ── test-domain ──────────────────────────────────────────────────────
+
+test('test-domain: exits 0 when domain matches exactly', () => {
+  withTempAllowlist({ allowedDomains: ['github.com'] }, ({ env }) => {
+    const r = runCli('test-domain.js', ['github.com'], env);
+    assert(r.exitCode === 0, `expected 0, got ${r.exitCode}. stderr: ${r.stderr}`);
+    assert(r.stdout.includes('ALLOWED'), `expected ALLOWED in stdout: ${r.stdout}`);
+    assert(r.stdout.includes('exact match'), `expected exact match note: ${r.stdout}`);
+  });
+});
+
+test('test-domain: exits 0 when domain matches via subdomain', () => {
+  withTempAllowlist({ allowedDomains: ['github.com'] }, ({ env }) => {
+    const r = runCli('test-domain.js', ['api.github.com'], env);
+    assert(r.exitCode === 0, `expected 0, got ${r.exitCode}`);
+    assert(r.stdout.includes('subdomain of github.com'),
+      `expected subdomain match note: ${r.stdout}`);
+  });
+});
+
+test('test-domain: exits 1 when domain not allowed', () => {
+  withTempAllowlist({ allowedDomains: ['github.com'] }, ({ env }) => {
+    const r = runCli('test-domain.js', ['attacker.example'], env);
+    assert(r.exitCode === 1, `expected 1, got ${r.exitCode}`);
+    assert(r.stdout.includes('BLOCKED'), `expected BLOCKED: ${r.stdout}`);
+  });
+});
+
+test('test-domain: mixed input — exits 1 if any blocked', () => {
+  withTempAllowlist({ allowedDomains: ['github.com'] }, ({ env }) => {
+    const r = runCli('test-domain.js', ['github.com', 'unknown.example'], env);
+    assert(r.exitCode === 1, `expected 1 because one is blocked, got ${r.exitCode}`);
+  });
+});
+
+// ── allow-domain ─────────────────────────────────────────────────────
+
+test('allow-domain: --yes adds a new domain', () => {
+  withTempAllowlist({ allowedDomains: ['github.com'] }, ({ env, allowlistPath }) => {
+    const r = runCli('allow-domain.js', ['--yes', 'pypi.org'], env);
+    assert(r.exitCode === 0, `expected 0, got ${r.exitCode}. stderr: ${r.stderr}`);
+    const written = JSON.parse(fs.readFileSync(allowlistPath, 'utf8'));
+    assert(written.allowedDomains.includes('pypi.org'),
+      `expected pypi.org in allowlist, got: ${JSON.stringify(written.allowedDomains)}`);
+  });
+});
+
+test('allow-domain: result is sorted alphabetically', () => {
+  withTempAllowlist({ allowedDomains: ['zeta.com', 'alpha.com'] }, ({ env, allowlistPath }) => {
+    runCli('allow-domain.js', ['--yes', 'mu.com'], env);
+    const written = JSON.parse(fs.readFileSync(allowlistPath, 'utf8'));
+    assert(JSON.stringify(written.allowedDomains) === JSON.stringify(['alpha.com', 'mu.com', 'zeta.com']),
+      `expected sorted, got: ${JSON.stringify(written.allowedDomains)}`);
+  });
+});
+
+test('allow-domain: idempotent — exact match already present is skipped', () => {
+  withTempAllowlist({ allowedDomains: ['github.com'] }, ({ env, allowlistPath }) => {
+    const r = runCli('allow-domain.js', ['--yes', 'github.com'], env);
+    assert(r.exitCode === 0);
+    assert(r.stdout.includes('Already covered'), `expected covered note: ${r.stdout}`);
+    assert(r.stdout.includes('Nothing to add'), `expected no-op message: ${r.stdout}`);
+    const written = JSON.parse(fs.readFileSync(allowlistPath, 'utf8'));
+    assert(written.allowedDomains.length === 1, `expected unchanged, got: ${JSON.stringify(written.allowedDomains)}`);
+  });
+});
+
+test('allow-domain: subdomain dedup — adding api.github.com when github.com is present is a no-op', () => {
+  withTempAllowlist({ allowedDomains: ['github.com'] }, ({ env, allowlistPath }) => {
+    const r = runCli('allow-domain.js', ['--yes', 'api.github.com'], env);
+    assert(r.exitCode === 0);
+    assert(r.stdout.includes('subdomain of github.com'),
+      `expected subdomain dedup note: ${r.stdout}`);
+    const written = JSON.parse(fs.readFileSync(allowlistPath, 'utf8'));
+    assert(!written.allowedDomains.includes('api.github.com'),
+      `should not have added api.github.com: ${JSON.stringify(written.allowedDomains)}`);
+  });
+});
+
+test('allow-domain: wildcard rewrite — *.foo.com becomes foo.com', () => {
+  withTempAllowlist({ allowedDomains: [] }, ({ env, allowlistPath }) => {
+    const r = runCli('allow-domain.js', ['--yes', '*.example.org'], env);
+    assert(r.exitCode === 0, `expected 0, got ${r.exitCode}. stderr: ${r.stderr}`);
+    assert(r.stdout.includes('Wildcard rewrites'),
+      `expected rewrite note: ${r.stdout}`);
+    const written = JSON.parse(fs.readFileSync(allowlistPath, 'utf8'));
+    assert(written.allowedDomains.includes('example.org'),
+      `expected example.org (no leading *.), got: ${JSON.stringify(written.allowedDomains)}`);
+    assert(!written.allowedDomains.some(d => d.startsWith('*')),
+      `no entry should start with *: ${JSON.stringify(written.allowedDomains)}`);
+  });
+});
+
+test('allow-domain: --dry-run writes nothing', () => {
+  withTempAllowlist({ allowedDomains: ['github.com'] }, ({ env, allowlistPath }) => {
+    const before = fs.readFileSync(allowlistPath, 'utf8');
+    const r = runCli('allow-domain.js', ['--dry-run', 'pypi.org'], env);
+    assert(r.exitCode === 0, `expected 0, got ${r.exitCode}`);
+    assert(r.stdout.includes('dry-run'), `expected dry-run note: ${r.stdout}`);
+    const after = fs.readFileSync(allowlistPath, 'utf8');
+    assert(before === after, 'allowlist should be unchanged');
+  });
+});
+
+test('allow-domain: invalid domain exits 2 with hint about parent-only convention', () => {
+  withTempAllowlist({ allowedDomains: [] }, ({ env }) => {
+    const r = runCli('allow-domain.js', ['--yes', 'not a domain'], env);
+    assert(r.exitCode === 2, `expected 2 (validation error), got ${r.exitCode}`);
+    assert(r.stderr.includes('Invalid domain'), `expected invalid-domain message: ${r.stderr}`);
+  });
+});
+
+test('allow-domain: --yes creates a timestamped backup file before writing', () => {
+  withTempAllowlist({ allowedDomains: ['github.com'] }, ({ env, allowlistPath, tmpHome }) => {
+    runCli('allow-domain.js', ['--yes', 'pypi.org'], env);
+    const dirEntries = fs.readdirSync(path.join(tmpHome, '.claude'));
+    const backups = dirEntries.filter(e => e.startsWith('network-allowlist.json.bak.'));
+    assert(backups.length === 1, `expected 1 backup file, got: ${JSON.stringify(backups)}`);
+  });
+});
+
+test('allow-domain: preserves other allowlist fields (allowLocalhost, etc.)', () => {
+  withTempAllowlist(
+    { allowedDomains: ['github.com'], allowLocalhost: true, warnOnVariableUrls: true, allowDohProviders: false },
+    ({ env, allowlistPath }) => {
+      runCli('allow-domain.js', ['--yes', 'pypi.org'], env);
+      const written = JSON.parse(fs.readFileSync(allowlistPath, 'utf8'));
+      assert(written.allowLocalhost === true, 'allowLocalhost should be preserved');
+      assert(written.warnOnVariableUrls === true, 'warnOnVariableUrls should be preserved');
+      assert(written.allowDohProviders === false, 'allowDohProviders should be preserved');
+    }
+  );
+});
+
+test('allow-domain: usage error when no domains given', () => {
+  withTempAllowlist({ allowedDomains: [] }, ({ env }) => {
+    const r = runCli('allow-domain.js', [], env);
+    assert(r.exitCode === 1, `expected 1, got ${r.exitCode}`);
+    assert(r.stderr.includes('Usage'), `expected usage message: ${r.stderr}`);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Results
 // ─────────────────────────────────────────────────────────────────────────────
 

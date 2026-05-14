@@ -5,7 +5,9 @@ set -euo pipefail
 # Removes all hooks, configs, and restores settings.json from backup.
 
 CLAUDE_DIR="${HOME}/.claude"
-HOOKS_DIR="${CLAUDE_DIR}/scripts/hooks"
+SCRIPTS_DIR="${CLAUDE_DIR}/scripts"
+HOOKS_DIR="${SCRIPTS_DIR}/hooks"
+LIB_DIR="${SCRIPTS_DIR}/lib"
 SETTINGS="${CLAUDE_DIR}/settings.json"
 ALLOWLIST="${CLAUDE_DIR}/network-allowlist.json"
 FILE_POLICY="${CLAUDE_DIR}/file-access-policy.json"
@@ -21,6 +23,11 @@ HOOK_FILES=(
   secret-scan.js
   mcp-guard.js
   audit-log.js
+)
+
+CLI_FILES=(
+  test-domain.js
+  allow-domain.js
 )
 
 # Hook IDs installed by claude-hardening (used to surgically remove from settings.json)
@@ -88,6 +95,31 @@ fi
 if [ -d "$HOOKS_DIR" ] && [ -z "$(ls -A "$HOOKS_DIR" 2>/dev/null)" ]; then
   rmdir "$HOOKS_DIR" 2>/dev/null && echo "  -> Removed empty $HOOKS_DIR/"
 fi
+
+# ── Step 1b: Remove operator CLI scripts ──────────────────────────────
+
+echo ""
+echo "[1b/4] Removing operator CLI scripts..."
+cli_removed=0
+for cli in "${CLI_FILES[@]}"; do
+  if [ -f "$SCRIPTS_DIR/$cli" ]; then
+    rm "$SCRIPTS_DIR/$cli"
+    echo "  -> Removed $SCRIPTS_DIR/$cli"
+    ((cli_removed++))
+  fi
+done
+if [ -f "$LIB_DIR/domain-match.js" ]; then
+  rm "$LIB_DIR/domain-match.js"
+  echo "  -> Removed $LIB_DIR/domain-match.js"
+fi
+if [ -d "$LIB_DIR" ] && [ -z "$(ls -A "$LIB_DIR" 2>/dev/null)" ]; then
+  rmdir "$LIB_DIR" 2>/dev/null && echo "  -> Removed empty $LIB_DIR/"
+fi
+if [ "$cli_removed" -eq 0 ]; then
+  echo "  -> No CLI scripts found — already removed or never installed"
+fi
+echo "  -> Note: any test-domain.js.bak.* / allow-domain.js.bak.* backups are kept."
+echo "         Remove manually if unwanted: rm $SCRIPTS_DIR/*.bak.*"
 
 # ── Step 2: Restore or clean settings.json ───────────────────────────
 
