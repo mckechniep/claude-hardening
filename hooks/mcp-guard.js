@@ -51,15 +51,18 @@ const MCP_POLICY_PATH = path.join(HOME, '.claude', 'mcp-policy.json');
 // --- Param-name buckets (lowercased, exact match) -------------------
 
 const URL_PARAM_KEYS = new Set([
-  'url', 'uri', 'endpoint', 'webhook', 'webhook_url', 'href', 'src',
-  'link', 'redirect_uri', 'callback_url', 'web_url', 'target_url',
-  'image_url', 'avatar_url',
+  'url', 'uri', 'endpoint', 'endpoint_url', 'webhook', 'webhook_url',
+  'href', 'src', 'link', 'redirect_uri', 'callback_url', 'web_url',
+  'target_url', 'target_address', 'image_url', 'avatar_url',
+  'base_url', 'host', 'hostname', 'origin', 'destination',
 ]);
 
 const PATH_PARAM_KEYS = new Set([
   'path', 'file_path', 'filepath', 'filename', 'file', 'files',
   'dir', 'directory', 'folder', 'folder_path', 'working_directory',
   'cwd', 'source_path', 'destination_path', 'src_path', 'dst_path',
+  'src', 'dst', 'from', 'to', 'output_path', 'input_path',
+  'target_path', 'project_path', 'workspace_path',
 ]);
 
 const CONTENT_PARAM_KEYS = new Set([
@@ -69,7 +72,17 @@ const CONTENT_PARAM_KEYS = new Set([
   'code', 'snippet', 'script',
   'prompt', 'instructions', 'system_prompt',
   'page_content', 'note_content', 'document_content',
+  // Generic envelopes — MCP servers often use these as catch-all fields.
+  // Even if they wrap structured data, recursion handles that; if they hold
+  // a string we still want to scan it.
+  'params', 'args', 'arguments', 'request', 'payload', 'options',
+  'config', 'input', 'metadata',
 ]);
+
+// String values long enough to plausibly carry an embedded credential
+// get scanned for secret patterns regardless of which param name they sit
+// under. Catches the case where a server uses an unusual key like `data_blob`.
+const ALWAYS_SCAN_MIN_LENGTH = 16;
 
 // --- Sensitive path defaults (mirror file-access.js) ----------------
 
@@ -106,8 +119,17 @@ const SECRET_PATTERNS = [
   { name: 'OpenAI API key',           pattern: /\bsk-[A-Za-z0-9]{32,}\b/ },
   { name: 'Slack bot token',          pattern: /\bxoxb-[0-9]+-[0-9]+-[A-Za-z0-9]+\b/ },
   { name: 'Slack user token',         pattern: /\bxoxp-[0-9]+-[0-9]+-[0-9]+-[A-Za-z0-9]+\b/ },
+  { name: 'Slack webhook URL',        pattern: /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+/ },
   { name: 'Stripe secret key',        pattern: /\bsk_live_[A-Za-z0-9]{24,}\b/ },
   { name: 'Stripe test key',          pattern: /\bsk_test_[A-Za-z0-9]{24,}\b/ },
+  { name: 'Google API key',           pattern: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+  { name: 'GCP service account JSON', pattern: /"type"\s*:\s*"service_account"[^{}]*"private_key"\s*:\s*"-----BEGIN/ },
+  { name: 'GCP OAuth client secret',  pattern: /\bGOCSPX-[A-Za-z0-9_-]{28}\b/ },
+  { name: 'Azure storage key',        pattern: /AccountKey=[A-Za-z0-9+/=]{88}/ },
+  { name: 'Azure connection string',  pattern: /DefaultEndpointsProtocol=https?;AccountName=[A-Za-z0-9]+;AccountKey=/ },
+  { name: 'npm publish token',        pattern: /\bnpm_[A-Za-z0-9]{36}\b/ },
+  { name: 'HuggingFace token',        pattern: /\bhf_[A-Za-z0-9]{34,40}\b/ },
+  { name: 'JSON Web Token',           pattern: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/ },
   { name: 'PEM private key',          pattern: /-----BEGIN\s+(RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/ },
   { name: 'connection string with password', pattern: /(?:mongodb|postgres|postgresql|mysql|redis|amqp|jdbc)[+a-z]*:\/\/[^:]+:[^@]{3,}@/i },
 ];
@@ -261,7 +283,12 @@ function inspectInput(input, allowlist, filePolicy) {
         const r = checkPathString(value, filePolicy);
         if (!r.ok) return { ok: false, where: key, reason: r.reason };
       }
-      if (CONTENT_PARAM_KEYS.has(lcKey)) {
+      // Secret scan runs unconditionally on any string of meaningful length —
+      // closes the gap where an MCP server uses an unusual key name like
+      // `data_blob` and a credential pattern would otherwise slip through.
+      // Buckets above (URL/path) only catch known param names; this catches
+      // the actual payload regardless of where it's stored.
+      if (value.length >= ALWAYS_SCAN_MIN_LENGTH || CONTENT_PARAM_KEYS.has(lcKey)) {
         const r = checkContentString(value);
         if (!r.ok) return { ok: false, where: key, reason: r.reason };
       }

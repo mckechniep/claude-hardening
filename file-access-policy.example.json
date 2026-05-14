@@ -6,6 +6,9 @@
   "_sandboxUnshareNet_comment": "When true, Bash commands without a recognized network tool run in a fresh network namespace (no interfaces, no DNS). Defaults to false in standard mode and true in strict mode. Set explicitly here to override.",
   "sandboxUnshareNet": false,
 
+  "_sandboxUnsharePid_comment": "When true (default), the sandbox runs in a fresh PID namespace so the agent cannot read /proc/<pid>/environ of host processes (a common path to API keys). Set to false only if you legitimately need to ps/inspect host processes — most users should leave this on.",
+  "sandboxUnsharePid": true,
+
   "blockedDirs": [
     ".vault",
     "secrets"

@@ -59,13 +59,26 @@ const DEFAULT_BLOCKED_DIRS = [
   '.kube',
   '.config/gcloud',
   '.docker',
+  // Meta-attack closure: hide the hardening kit's own hook scripts inside the
+  // sandbox so a sandboxed command cannot rewrite them. Operator edits happen
+  // outside the sandbox.
+  '.claude/scripts/hooks',
 ];
 
-// System files blocked in all modes (bind /dev/null — permission denied)
+// System files blocked in all modes (bind /dev/null — permission denied).
+// Hardening-kit policy files and audit log are bound to /dev/null so writes
+// from inside the sandbox fail at the kernel level.
 const DEFAULT_BLOCKED_FILES = [
   '/etc/shadow',
   '/etc/sudoers',
   '/etc/master.passwd',
+  path.join(HOME, '.claude', 'settings.json'),
+  path.join(HOME, '.claude', 'settings.local.json'),
+  path.join(HOME, '.claude', 'file-access-policy.json'),
+  path.join(HOME, '.claude', 'network-allowlist.json'),
+  path.join(HOME, '.claude', 'mcp-policy.json'),
+  path.join(HOME, '.claude', 'audit.log'),
+  path.join(HOME, '.claude', 'audit.log.1'),
 ];
 
 // Default writable paths for strict mode (in addition to $PWD which is always writable)
@@ -194,6 +207,17 @@ function buildSandboxCommandSafe(originalCmd, policy) {
 
   parts.push('--dev', '/dev');
   parts.push('--proc', '/proc');
+
+  // PID namespace isolation. /proc/<pid>/environ on the host leaks env vars
+  // from other processes (often containing API keys). With --unshare-pid the
+  // sandbox sees only its own PID 1, so cross-process env-var scraping fails.
+  // Paired with --proc /proc above so procfs reflects the new namespace.
+  // Opt-out via sandboxUnsharePid: false in file-access-policy.json (rare —
+  // some test runners that need to ps host processes might want this off).
+  const unsharePidEnabled = policy.sandboxUnsharePid !== false;
+  if (unsharePidEnabled) {
+    parts.push('--unshare-pid');
+  }
 
   // Network namespace isolation. Enabled by default in strict mode; opt-in
   // otherwise. When the command has no recognized network tool we drop into

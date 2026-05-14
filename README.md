@@ -135,21 +135,23 @@ Requires Node.js 18+. Bubblewrap recommended: `sudo apt install bubblewrap`
 npm test
 ```
 
-Runs 107 tests covering every hook — sandbox rewrites, network namespace isolation, MCP param inspection, pass/fail rules, edge cases, and allow-list behavior.
+Runs 170 tests covering every hook — sandbox rewrites, network and PID namespace isolation, MCP param inspection, hardening-kit self-protection, hash-chained audit log, DoH provider warnings, expanded destructive and credential coverage, pass/fail rules, edge cases, and allow-list behavior.
 
 ## Files
 
 ```
 claude-hardening/
 ├── hooks/
-│   ├── sandbox-exec.js              # bwrap sandbox (filesystem + optional netns isolation)
+│   ├── sandbox-exec.js              # bwrap sandbox (filesystem + PID + optional net namespace)
 │   ├── deny-destructive.js          # Destructive shell commands + obfuscation detector
-│   ├── network-egress.js            # Network egress allowlist control
+│   ├── network-egress.js            # Network egress allowlist + DoH provider warning
 │   ├── git-guard.js                 # Git branch protection
 │   ├── file-access.js               # Sensitive file path protection (+ extended Bash fallback)
 │   ├── secret-scan.js               # Credential pattern detection (test-path aware)
-│   ├── mcp-guard.js                 # MCP tool input inspection
-│   └── audit-log.js                 # Session audit trail (PostToolUse)
+│   ├── mcp-guard.js                 # MCP tool input inspection (param-shape + content scan)
+│   └── audit-log.js                 # Hash-chained session audit trail (PostToolUse)
+├── scripts/
+│   └── verify-audit.js              # CLI: walk audit log chain, report tampering
 ├── profiles/
 │   ├── standard.json                # All hooks, sandbox in standard mode
 │   ├── strict.json                  # All hooks, sandbox in strict mode + netns isolation + Read audit
@@ -157,14 +159,17 @@ claude-hardening/
 ├── templates/
 │   └── CLAUDE.md                    # Behavioral guardrails for agents
 ├── tests/
-│   └── run-tests.js                 # 100+ tests across all hooks
+│   └── run-tests.js                 # 170 tests across all hooks
 ├── network-allowlist.example.json   # Default trusted domains
 ├── file-access-policy.example.json  # File access + sandbox policy template
 ├── mcp-policy.example.json          # MCP allow/block lists template
 ├── settings.example.json            # Example settings.json with all hooks
-├── package.json                     # npm test entry point
+├── package.json                     # npm test + verify-audit entry points
 ├── install.sh                       # Installer script
-└── uninstall.sh                     # Uninstaller (restores pre-install state)
+├── uninstall.sh                     # Uninstaller (restores pre-install state)
+├── THREAT_MODEL.md                  # What the kit defends against, what it does not
+├── SECURITY.md                      # Responsible disclosure policy
+└── CHANGELOG.md                     # Per-version release notes
 ```
 
 After install, your `~/.claude/` will contain:
@@ -316,49 +321,114 @@ Add to ~/.claude/network-allowlist.json if trusted, or run it yourself:
 
 ## Coverage and limitations
 
+For the explicit threat model — what we defend against per tier, what we
+do not, and the architectural limits we accept — see [THREAT_MODEL.md](THREAT_MODEL.md).
+The table below is the operational summary.
+
 | Threat | Covered | How |
 |---|---|---|
-| Recursive filesystem deletion | Yes | deny-destructive (regex) + sandbox-exec (strict mode: read-only FS) |
+| Recursive filesystem deletion (`rm -rf /`, `~`, `.`, `./*`, etc.) | Yes | deny-destructive + sandbox-exec (strict mode: read-only FS) |
+| `find -delete` / `find -exec rm/shred/unlink/truncate` | Yes (v0.3.0) | deny-destructive |
+| File truncation (`truncate -s 0`, `unlink`, `mv ... /dev/null`) | Yes (v0.3.0) | deny-destructive |
 | Privilege escalation (sudo) | Yes | deny-destructive |
-| Destructive git operations | Yes | deny-destructive + git-guard |
+| Destructive git operations (force push, hard reset, history rewrite) | Yes | deny-destructive + git-guard |
 | Direct commits to main/master | Yes | git-guard |
+| Shell-RC tampering (`>> ~/.bashrc`, `crontab -e`) | Yes (v0.3.0) | deny-destructive |
+| Permissive chmod / chown on system paths | Yes (v0.3.0) | deny-destructive |
 | Data exfiltration via curl/wget | Yes | network-egress |
 | Raw socket connections (netcat) | Yes | network-egress |
 | SSH/SCP to unknown hosts | Yes | network-egress |
 | Dynamic/variable URLs | Yes | network-egress |
+| DNS-over-HTTPS exfil via allowlisted DoH provider | Warning | network-egress flags allowlisted DoH hosts; operator decides |
 | Fork bombs / disk destruction | Yes | deny-destructive |
-| Reading credential files (.ssh, .aws, .env) | Yes | **sandbox-exec** (OS-level) + file-access (regex fallback, broad command list, substitution-aware) |
-| Shell indirection to read credentials | Yes | **sandbox-exec** (OS-level — immune to encoding, variables, subshells) |
+| Reading credential files (.ssh, .aws, .env) | Yes | sandbox-exec (OS-level) + file-access (regex fallback, broad command list, substitution-aware) |
+| Cross-process env-var theft (`/proc/<pid>/environ`) | Yes (v0.3.0) | sandbox-exec `--unshare-pid` |
+| Shell indirection to read credentials | Yes | sandbox-exec (OS-level — immune to encoding, variables, subshells) |
 | Quote-wrapped destructive commands (`"r""m" -rf /`) | Yes | deny-destructive (iterative quote normalization) |
 | Base64 / hex / eval obfuscation | Yes (regex tier) | deny-destructive (obfuscation rules) |
-| Disguised egress via subshell (`eval $(echo Y3VybA== \| base64 -d) ...`) | Yes (strict) | **sandbox-exec** `--unshare-net` kills the kernel-level network stack for non-network commands |
-| Disguised destructive writes | Yes (strict) | **sandbox-exec** strict mode (read-only filesystem) |
-| Writing secrets / API keys to files | Yes | secret-scan (test-path aware) |
-| Reading credentials via MCP file tools | Yes | **mcp-guard** (path param inspection) |
-| Exfiltration via MCP web/db/notion tools | Yes | **mcp-guard** (URL allowlist + secret scan on params) |
+| Disguised egress via subshell | Yes (strict) | sandbox-exec `--unshare-net` kills the kernel-level network stack for non-network commands |
+| Disguised destructive writes | Yes (strict) | sandbox-exec strict mode (read-only filesystem) |
+| Writing secrets / API keys to files (AWS, GCP, Azure, npm, HF, JWT, Slack webhooks, GitHub, Stripe, Anthropic, OpenAI...) | Yes | secret-scan (test-path aware) |
+| Reading credentials via MCP file tools | Yes | mcp-guard (path param inspection) |
+| Exfiltration via MCP web/db/notion tools | Yes | mcp-guard (URL allowlist + secret scan on params) |
+| Embedded secret in MCP tool with unusual param name | Yes (v0.3.0) | mcp-guard scans every string value of length ≥ 16 regardless of key name |
 | Destructive SQL via MCP execute_sql | Yes (configurable) | mcp-guard `blockTools` regex |
-| Session audit trail | Yes | audit-log |
-| DNS tunneling | No | — |
-| Secrets leaked through tool stdout/response | No | — |
-| Non-MCP plugin tool calls with arbitrary names | Partial | mcp-guard only matches `mcp__*` — custom non-MCP plugins need their own matcher |
+| **Meta-attack**: agent rewrites kit's own hooks or policy files | Yes (v0.3.0) | file-access blocks Read/Write/Edit on `~/.claude/scripts/hooks/`, policy JSONs, `audit.log`; sandbox-exec tmpfs/ro-binds them inside bwrap |
+| Audit log tampering (post-hoc edit to cover tracks) | Tamper-evident | audit-log SHA-256 chain; `npm run verify-audit` detects mutation/deletion/reorder |
+| Session audit trail | Yes | audit-log (hash-chained JSONL) |
+| Exfiltration through allowlisted destinations (`curl -d @secrets api.github.com`) | No | Allowlist gates destinations, not content. Keep allowlist minimal. |
+| Secrets leaked through tool stdout/response (response-side) | No | Roadmap |
+| DNS tunneling via DoH | Partial | Warning surface; cannot block content-level exfil through allowlisted hosts |
+| Non-MCP plugin tool calls with arbitrary names | Partial | mcp-guard matches `mcp__*` — custom non-MCP plugins need their own matcher |
+| macOS sandbox isolation | No | bwrap is Linux-only; macOS falls back to regex layers |
 
 The sandbox hook (`sandbox-exec.js`) operates at the OS level via bubblewrap, making it immune to shell indirection attacks (base64 encoding, variable expansion, subshells, aliasing). The other hooks use regex-based text analysis — effective against unintentional leaks and basic prompt injection, but bypassable by sophisticated evasion. The MCP guard adds the same three regex layers (URL allowlist, path block, secret scan) to MCP server tool calls so an agent can't bypass by switching tool surfaces. All layers run together for defense in depth.
 
+## Verifying audit log integrity
+
+Every entry in `~/.claude/audit.log` carries a SHA-256 hash of its content
+plus the hash of the prior entry. Run the verifier to check that the chain
+is intact:
+
+```bash
+npm run verify-audit
+# or directly: node scripts/verify-audit.js [path/to/audit.log]
+```
+
+Output:
+
+```
+Verified 1247 entries across:
+  /home/you/.claude/audit.log (1247 entries)
+
+✓ Chain intact — no tampering detected.
+```
+
+If an entry was modified, deleted, or reordered, you get a precise pointer
+to which line broke and what kind of break:
+
+```
+✗ 1 chain break(s) detected:
+  audit.log:842 [2026-05-13T18:22:11.041Z]  content-tampered
+    hash=a3f1bc92e0d8… recomputed=7c2e1844ff09…
+```
+
+The chain crosses the rotation boundary: when `audit.log` exceeds 10 MB and
+is renamed to `audit.log.1`, the new `audit.log`'s first entry still chains
+forward from the last entry of the rotated file. Run the verifier without
+arguments and it checks both files.
+
 ## Roadmap
 
-Ideas under consideration for future releases:
+Ideas under consideration for future releases. See [CHANGELOG.md](CHANGELOG.md)
+for full release history and [THREAT_MODEL.md](THREAT_MODEL.md) for the
+explicit coverage statement.
 
-### v0.3.0
+### v0.4.0 (under consideration)
 
 **Rate limiting** — detect repeated blocked attempts within a session. If an agent hammers a blocked command pattern (e.g., retrying `sudo` or probing different exfiltration domains), escalate from a per-call block to a session-level warning or halt. Useful for catching prompt injection loops that brute-force past individual denials.
 
-**Audit log viewer** — a CLI command (`npx claude-hardening audit`) that parses `~/.claude/audit.log` and outputs a human-readable summary: commands run, files touched, blocks triggered, session timeline. Makes post-session review practical without manually reading JSONL.
+**Audit log viewer** — a CLI command that parses `~/.claude/audit.log` and outputs a human-readable summary: commands run, files touched, blocks triggered, session timeline. Makes post-session review practical without manually reading JSONL.
 
 **CI integration** — a test harness that runs the full hook suite in CI (GitHub Actions, etc.) so that changes to hook logic or allowlists are validated before deployment. Includes a matrix of known-good and known-bad inputs for regression testing.
 
 **MCP audit + dry-run mode** — log every MCP call (tool name + redacted params) and surface a per-server activity report. Useful for tightening `mcp-policy.json` based on real usage instead of guesses.
 
 **Tool response scanning** — currently the kit gates inputs. A `PostToolUse` scanner could check tool *responses* for secrets the agent has just pulled from external systems, flagging when a credential is in flight regardless of how it got there.
+
+**macOS sandbox profile** — port the bwrap-equivalent isolation to Apple's native sandboxing mechanism so macOS users get OS-level protection, not just the regex tier.
+
+### Done in v0.3.0
+
+- ✅ **Meta-attack closure** — agent can no longer write to `~/.claude/scripts/hooks/`, the policy JSONs, or `~/.claude/audit.log` via any tool surface (Read/Write/Edit/Glob/Bash) or via shell commands inside the sandbox (tmpfs/ro-bind enforced). Closes the v0.2.0 audit's most-prioritized gap.
+- ✅ **PID namespace isolation** — sandbox-exec adds `--unshare-pid`, so an agent inside the sandbox can no longer scrape `/proc/<pid>/environ` of host processes for env-var-stored API keys.
+- ✅ **Tamper-evident audit log** — every entry chains SHA-256 forward from the previous one. `node scripts/verify-audit.js` walks the chain and reports any tampering, deletion, or reordering. Hash chain crosses rotation boundary.
+- ✅ **DNS-over-HTTPS provider warning** — network-egress detects known DoH hosts (`cloudflare-dns.com`, `dns.google`, `dns.quad9.net`, etc.) on the allowlist and warns to stderr. Operator can suppress with `allowDohProviders: true`.
+- ✅ **Expanded destructive patterns** — `rm -rf .` / `./*` / `..`, `find -delete`, `find -exec rm/shred/unlink/truncate`, `truncate -s 0`, `unlink`, `mv .. /dev/null`, `git filter-repo`, `git filter-branch`, `git rebase -i`, `git clean -fdx` (any -f cluster), permissive chmod beyond just 777, `chmod +w` / `chown` on system paths, shell-RC tampering, `crontab -e`.
+- ✅ **Expanded credential coverage** — Google API keys (`AIza...`), GCP service account JSON, GCP OAuth client secrets (`GOCSPX-`), Azure storage keys & connection strings, npm publish tokens (`npm_...`), HuggingFace tokens (`hf_...`), Slack webhook URLs, structural JWT detection (`eyJ.eyJ.sig`).
+- ✅ **Generic MCP param scanning** — mcp-guard now scans every string of length ≥ 16 for credentials regardless of which param name carries it. Closes the gap where an MCP server uses an unusual key like `data_blob`.
+- ✅ **Threat model document** — `THREAT_MODEL.md` states explicitly what the kit defends against per tier and what it does not. Read before deploying.
+- ✅ **Security disclosure policy** — `SECURITY.md` provides a private channel for reporting bypasses.
 
 ### Done in v0.2.0
 

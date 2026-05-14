@@ -37,6 +37,10 @@ const DEFAULT_BLOCKED_DIRS = [
   '.kube',
   '.config/gcloud',
   '.docker',
+  // Meta-attack closure: the hook scripts themselves. An agent that can write
+  // here can weaken or disable any guard. Operator can edit them outside an
+  // agent session.
+  '.claude/scripts/hooks',
 ];
 
 const DEFAULT_BLOCKED_FILES = [
@@ -65,11 +69,26 @@ const DEFAULT_BLOCKED_FILES = [
   /^sudoers$/,
 ];
 
+// Meta-attack closure: the hardening kit's own policy files and audit log.
+// An agent that can rewrite these can silently disable the kit (add attacker
+// domains to the allowlist, allowlist sensitive paths, blanket-allow MCP
+// tools) or wipe forensic state. Computed at module load so $HOME is fixed.
+const HARDENING_PROTECTED_FILES = [
+  path.join(os.homedir(), '.claude', 'settings.json'),
+  path.join(os.homedir(), '.claude', 'settings.local.json'),
+  path.join(os.homedir(), '.claude', 'file-access-policy.json'),
+  path.join(os.homedir(), '.claude', 'network-allowlist.json'),
+  path.join(os.homedir(), '.claude', 'mcp-policy.json'),
+  path.join(os.homedir(), '.claude', 'audit.log'),
+  path.join(os.homedir(), '.claude', 'audit.log.1'),
+];
+
 const DEFAULT_BLOCKED_ABSOLUTE = [
   '/etc/passwd',
   '/etc/shadow',
   '/etc/sudoers',
   '/etc/master.passwd',
+  ...HARDENING_PROTECTED_FILES,
 ];
 
 // Shell commands that take file path arguments. Captures the argument after

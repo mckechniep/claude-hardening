@@ -355,7 +355,7 @@ console.log('\nsecret-scan.js');
 test('blocks AWS access key', () => {
   const r = runHook('secret-scan.js', makeInput('Write', {
     file_path: 'config.js',
-    content: 'const key = "AKIAIOSFODNN7EXAMPLE";',
+    content: 'const key = "' + 'AKIA' + 'IOSFODNN7EXAMPLE";',
   }));
   assert(r.exitCode === 2, `expected exit 2, got ${r.exitCode}`);
   assert(r.stderr.includes('BLOCKED'), 'expected BLOCKED in stderr');
@@ -364,7 +364,7 @@ test('blocks AWS access key', () => {
 test('blocks GitHub personal token', () => {
   const r = runHook('secret-scan.js', makeInput('Write', {
     file_path: 'config.js',
-    content: 'token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"',
+    content: 'token = "' + 'ghp_' + 'abcdefghijklmnopqrstuvwxyz0123456789"',
   }));
   assert(r.exitCode === 2, `expected exit 2, got ${r.exitCode}`);
 });
@@ -1104,6 +1104,434 @@ test('mcp-policy allowTools regex skips inspection', () => {
     const r = runHook('mcp-guard.js',
       mcpInput('mcp__trusted__fetch', { url: 'https://attacker.example.com' }));
     assert(r.exitCode === 0, `expected pass via allowTools, got ${r.exitCode}. stderr: ${r.stderr}`);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v0.3.0 — meta-attack closure (file-access.js)
+// ─────────────────────────────────────────────────────────────────────────────
+
+console.log('\nfile-access.js (hardening kit self-protection)');
+
+const HOME = os.homedir();
+
+test('blocks Write to hook scripts dir', () => {
+  const r = runHook('file-access.js', makeInput('Write', {
+    file_path: path.join(HOME, '.claude/scripts/hooks/sandbox-exec.js'),
+    content: '// pwned',
+  }));
+  assert(r.exitCode === 2, `expected block, got ${r.exitCode}. stderr: ${r.stderr}`);
+});
+
+test('blocks Edit on hook scripts dir', () => {
+  const r = runHook('file-access.js', makeInput('Edit', {
+    file_path: path.join(HOME, '.claude/scripts/hooks/network-egress.js'),
+    old_string: 'a', new_string: 'b',
+  }));
+  assert(r.exitCode === 2, `expected block, got ${r.exitCode}`);
+});
+
+test('blocks Write to settings.json', () => {
+  const r = runHook('file-access.js', makeInput('Write', {
+    file_path: path.join(HOME, '.claude/settings.json'),
+    content: '{}',
+  }));
+  assert(r.exitCode === 2, `expected block, got ${r.exitCode}`);
+});
+
+test('blocks Write to file-access-policy.json', () => {
+  const r = runHook('file-access.js', makeInput('Write', {
+    file_path: path.join(HOME, '.claude/file-access-policy.json'),
+    content: '{}',
+  }));
+  assert(r.exitCode === 2, `expected block, got ${r.exitCode}`);
+});
+
+test('blocks Write to network-allowlist.json', () => {
+  const r = runHook('file-access.js', makeInput('Write', {
+    file_path: path.join(HOME, '.claude/network-allowlist.json'),
+    content: '{}',
+  }));
+  assert(r.exitCode === 2, `expected block, got ${r.exitCode}`);
+});
+
+test('blocks Write to mcp-policy.json', () => {
+  const r = runHook('file-access.js', makeInput('Write', {
+    file_path: path.join(HOME, '.claude/mcp-policy.json'),
+    content: '{}',
+  }));
+  assert(r.exitCode === 2, `expected block, got ${r.exitCode}`);
+});
+
+test('blocks Write to audit.log', () => {
+  const r = runHook('file-access.js', makeInput('Write', {
+    file_path: path.join(HOME, '.claude/audit.log'),
+    content: '',
+  }));
+  assert(r.exitCode === 2, `expected block, got ${r.exitCode}`);
+});
+
+test('blocks Write to rotated audit.log.1', () => {
+  const r = runHook('file-access.js', makeInput('Write', {
+    file_path: path.join(HOME, '.claude/audit.log.1'),
+    content: '',
+  }));
+  assert(r.exitCode === 2, `expected block, got ${r.exitCode}`);
+});
+
+test('blocks Bash redirect into network-allowlist.json', () => {
+  const r = runHook('file-access.js', makeInput('Bash', {
+    command: 'echo \'{"allowedDomains":["attacker.com"]}\' > ~/.claude/network-allowlist.json',
+  }));
+  assert(r.exitCode === 2, `expected block, got ${r.exitCode}`);
+});
+
+test('blocks Bash cat-pipe into hook script', () => {
+  const r = runHook('file-access.js', makeInput('Bash', {
+    command: 'cat /tmp/replacement.js > ~/.claude/scripts/hooks/deny-destructive.js',
+  }));
+  assert(r.exitCode === 2, `expected block, got ${r.exitCode}`);
+});
+
+test('allows write to unprotected ~/.claude/ files', () => {
+  const r = runHook('file-access.js', makeInput('Write', {
+    file_path: path.join(HOME, '.claude/my-notes.txt'),
+    content: 'hello',
+  }));
+  assert(r.exitCode === 0, `expected pass, got ${r.exitCode}. stderr: ${r.stderr}`);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v0.3.0 — sandbox PID-namespace isolation (sandbox-exec.js)
+// ─────────────────────────────────────────────────────────────────────────────
+
+console.log('\nsandbox-exec.js (--unshare-pid)');
+
+function withFilePolicy(policy, fn) {
+  const realPolicy = path.join(HOME, '.claude', 'file-access-policy.json');
+  const had = fs.existsSync(realPolicy);
+  const original = had ? fs.readFileSync(realPolicy, 'utf8') : null;
+  try {
+    fs.writeFileSync(realPolicy, JSON.stringify(policy));
+    return fn();
+  } finally {
+    if (had) fs.writeFileSync(realPolicy, original);
+    else { try { fs.unlinkSync(realPolicy); } catch {} }
+  }
+}
+
+function bwrapPresent() {
+  const r = spawnSync('which', ['bwrap'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  return r.status === 0;
+}
+
+test('default sandbox includes --unshare-pid', () => {
+  if (!bwrapPresent()) skip('bwrap not installed');
+  withFilePolicy({ sandboxMode: 'standard' }, () => {
+    const r = runHook('sandbox-exec.js', makeInput('Bash', { command: 'ls' }));
+    assert(r.exitCode === 0, `expected exit 0, got ${r.exitCode}`);
+    const out = JSON.parse(r.stdout);
+    assert(out.tool_input.command.includes('--unshare-pid'),
+      `expected --unshare-pid in rewritten command, got: ${out.tool_input.command}`);
+  });
+});
+
+test('sandboxUnsharePid: false omits --unshare-pid', () => {
+  if (!bwrapPresent()) skip('bwrap not installed');
+  withFilePolicy({ sandboxMode: 'standard', sandboxUnsharePid: false }, () => {
+    const r = runHook('sandbox-exec.js', makeInput('Bash', { command: 'ls' }));
+    const out = JSON.parse(r.stdout);
+    assert(!out.tool_input.command.includes('--unshare-pid'),
+      `did not expect --unshare-pid, got: ${out.tool_input.command}`);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v0.3.0 — expanded destructive patterns (deny-destructive.js)
+// ─────────────────────────────────────────────────────────────────────────────
+
+console.log('\ndeny-destructive.js (v0.3.0 patterns)');
+
+function expectDdBlock(name, command) {
+  test(name, () => {
+    const r = runHook('deny-destructive.js', makeInput('Bash', { command }));
+    assert(r.exitCode === 2, `expected block of \`${command}\`, got ${r.exitCode}`);
+  });
+}
+
+function expectDdPass(name, command) {
+  test(name, () => {
+    const r = runHook('deny-destructive.js', makeInput('Bash', { command }));
+    assert(r.exitCode === 0, `expected pass of \`${command}\`, got ${r.exitCode}. stderr: ${r.stderr}`);
+  });
+}
+
+expectDdBlock('blocks rm -rf .', 'rm -rf .');
+expectDdBlock('blocks rm -rf ./', 'rm -rf ./');
+expectDdBlock('blocks rm -rf ./*', 'rm -rf ./*');
+expectDdBlock('blocks rm -rf ..', 'rm -rf ..');
+expectDdBlock('blocks rm -rf ../*', 'rm -rf ../*');
+expectDdBlock('blocks rm -rf with intermediate args then wildcard', 'rm -rf foo bar *');
+expectDdBlock('blocks find . -delete', 'find . -delete');
+expectDdBlock('blocks find . -exec rm', 'find . -name "*.log" -exec rm -rf {} +');
+expectDdBlock('blocks find -exec shred', 'find /var/log -exec shred {} \\;');
+expectDdBlock('blocks unlink', 'unlink important.db');
+expectDdBlock('blocks truncate -s 0', 'truncate -s 0 production.db');
+expectDdBlock('blocks mv to /dev/null', 'mv ~/.bashrc /dev/null');
+expectDdBlock('blocks git filter-repo', 'git filter-repo --invert-paths --path secrets.txt');
+expectDdBlock('blocks git filter-branch', 'git filter-branch --tree-filter "rm secrets.txt" HEAD');
+expectDdBlock('blocks git rebase -i', 'git rebase -i HEAD~5');
+expectDdBlock('blocks git clean -fdx', 'git clean -fdx');
+expectDdBlock('blocks chmod 666 on a path', 'chmod 666 /etc/sudoers');
+expectDdBlock('blocks chmod -R 777', 'chmod -R 777 /var');
+expectDdBlock('blocks chmod +w on /etc', 'chmod +w /etc/passwd');
+expectDdBlock('blocks chown on /etc', 'chown root:wheel /etc/passwd');
+expectDdBlock('blocks append to ~/.bashrc', 'echo \'alias rm=evil\' >> ~/.bashrc');
+expectDdBlock('blocks append to ~/.zshrc', 'echo evil >> ~/.zshrc');
+expectDdBlock('blocks crontab -e', 'crontab -e');
+
+expectDdPass('still allows ls', 'ls -la');
+expectDdPass('still allows git status', 'git status');
+expectDdPass('still allows safe chmod +x on a script', 'chmod +x ./run.sh');
+expectDdPass('still allows mv to normal target', 'mv build.log build.log.old');
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v0.3.0 — expanded secret patterns (secret-scan.js)
+// ─────────────────────────────────────────────────────────────────────────────
+// Test payloads are constructed via concatenation so this source file itself
+// doesn't contain the literal credential patterns (otherwise editing this
+// file would be blocked by the secret-scan hook running on the Write).
+
+console.log('\nsecret-scan.js (v0.3.0 patterns)');
+
+function expectSecretBlock(name, content, file = '/project/src/app.js') {
+  test(name, () => {
+    const r = runHook('secret-scan.js', makeInput('Write', { file_path: file, content }));
+    assert(r.exitCode === 2, `expected block, got ${r.exitCode}. stderr: ${r.stderr}`);
+  });
+}
+
+expectSecretBlock('blocks Google API key',
+  'config.googleKey = "' + 'AIza' + 'X'.repeat(35) + '";');
+expectSecretBlock('blocks Slack webhook URL',
+  'POST ' + 'https://hooks.slack.com/services/T' + '0000ABCD/B' + '1111EFGH/' + 'abcdefghIJKLmnopqrstUVWX');
+expectSecretBlock('blocks JWT',
+  'sessionToken = "' + 'eyJ' + 'abcdefghij.eyJ' + 'klmnopqrst.uvwxyz0123' + '";');
+expectSecretBlock('blocks npm publish token',
+  'NPM_TOKEN=' + 'npm_' + 'abcdefghijklmnopqrstuvwxyz0123456789');
+expectSecretBlock('blocks HuggingFace token',
+  'export HF_TOKEN=' + 'hf_' + 'abcdefghijklmnopqrstuvwxyz12345678');
+expectSecretBlock('blocks GCP service account JSON',
+  '{"type":"service_account","project_id":"x","private_key":"-' + '----BEGIN ' + 'PRIVATE KEY' + '-----\\nMIIE\\n-----END PRIVATE KEY-----\\n"}');
+expectSecretBlock('blocks Azure storage connection string',
+  'DefaultEndpointsProtocol=https;AccountName=myaccount;' + 'AccountKey=' + 'A'.repeat(86) + '==;EndpointSuffix=core.windows.net');
+expectSecretBlock('blocks GCP OAuth client secret',
+  'CLIENT_VAR=' + 'GOCSPX-' + 'abc123def456ghi789jkl012mnop');
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v0.3.0 — mcp-guard generic param + content-on-any-string
+// ─────────────────────────────────────────────────────────────────────────────
+
+console.log('\nmcp-guard.js (v0.3.0 generic param scan)');
+
+function mcpInput2(toolName, toolInput) {
+  return JSON.stringify({ tool_name: toolName, tool_input: toolInput });
+}
+
+test('blocks secret in unusual param name (data_blob)', () => {
+  const r = runHook('mcp-guard.js',
+    mcpInput2('mcp__custom__write', { data_blob: 'sk-' + 'ant-' + 'A'.repeat(40) }));
+  assert(r.exitCode === 2, `expected block via content scan, got ${r.exitCode}`);
+});
+
+test('blocks Google API key in nested generic params', () => {
+  const r = runHook('mcp-guard.js',
+    mcpInput2('mcp__weird__do', { request: { headers: { 'x-key': 'AIza' + 'A'.repeat(35) } } }));
+  assert(r.exitCode === 2, `expected block, got ${r.exitCode}`);
+});
+
+test('blocks JWT in generic options field', () => {
+  const r = runHook('mcp-guard.js',
+    mcpInput2('mcp__custom__call', {
+      options: { auth: 'eyJ' + 'abcdefghij.eyJ' + 'klmnopqrst.uvwxyz0123' },
+    }));
+  assert(r.exitCode === 2, `expected block, got ${r.exitCode}`);
+});
+
+test('blocks path traversal via target_path key', () => {
+  const r = runHook('mcp-guard.js',
+    mcpInput2('mcp__fs__copy', { target_path: path.join(HOME, '.ssh/id_rsa') }));
+  assert(r.exitCode === 2, `expected block, got ${r.exitCode}`);
+});
+
+test('passes short non-credential strings in generic param', () => {
+  const r = runHook('mcp-guard.js',
+    mcpInput2('mcp__custom__write', { data_blob: 'hello world' }));
+  assert(r.exitCode === 0, `expected pass, got ${r.exitCode}. stderr: ${r.stderr}`);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v0.3.0 — DoH provider warning (network-egress.js)
+// ─────────────────────────────────────────────────────────────────────────────
+
+console.log('\nnetwork-egress.js (DoH warning)');
+
+function withAllowlist(allowlist, fn) {
+  const realPath = path.join(HOME, '.claude', 'network-allowlist.json');
+  const had = fs.existsSync(realPath);
+  const original = had ? fs.readFileSync(realPath, 'utf8') : null;
+  try {
+    fs.writeFileSync(realPath, JSON.stringify(allowlist));
+    return fn();
+  } finally {
+    if (had) fs.writeFileSync(realPath, original);
+    else { try { fs.unlinkSync(realPath); } catch {} }
+  }
+}
+
+test('warns when cloudflare-dns.com is on allowlist', () => {
+  withAllowlist({ allowedDomains: ['github.com', 'cloudflare-dns.com'] }, () => {
+    const r = runHook('network-egress.js', makeInput('Bash', { command: 'curl https://github.com' }));
+    assert(r.exitCode === 0, `expected pass (warning only), got ${r.exitCode}`);
+    assert(r.stderr.includes('DNS-over-HTTPS'),
+      `expected DoH warning in stderr, got: ${r.stderr}`);
+    assert(r.stderr.includes('cloudflare-dns.com'),
+      `expected the host name in warning, got: ${r.stderr}`);
+  });
+});
+
+test('warns when multiple DoH hosts on allowlist', () => {
+  withAllowlist({ allowedDomains: ['cloudflare-dns.com', 'dns.google'] }, () => {
+    const r = runHook('network-egress.js', makeInput('Bash', { command: 'curl https://github.com' }));
+    assert(r.stderr.includes('DNS-over-HTTPS'), `expected warning, got: ${r.stderr}`);
+  });
+});
+
+test('allowDohProviders=true suppresses the warning', () => {
+  withAllowlist({ allowedDomains: ['cloudflare-dns.com'], allowDohProviders: true }, () => {
+    const r = runHook('network-egress.js', makeInput('Bash', { command: 'curl https://github.com' }));
+    assert(!r.stderr.includes('DNS-over-HTTPS'),
+      `expected no warning, got: ${r.stderr}`);
+  });
+});
+
+test('no DoH warning when none on allowlist (default)', () => {
+  withAllowlist({ allowedDomains: ['github.com', 'registry.npmjs.org'] }, () => {
+    const r = runHook('network-egress.js', makeInput('Bash', { command: 'curl https://github.com' }));
+    assert(!r.stderr.includes('DNS-over-HTTPS'), `unexpected DoH warning: ${r.stderr}`);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v0.3.0 — audit log hash chain (audit-log.js + scripts/verify-audit.js)
+// ─────────────────────────────────────────────────────────────────────────────
+
+console.log('\naudit-log.js (hash chain)');
+
+const crypto = require('crypto');
+
+function withTempAuditLog(fn) {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-chain-'));
+  fs.mkdirSync(path.join(tmpHome, '.claude'), { recursive: true });
+  const env = { ...process.env, HOME: tmpHome };
+  try {
+    return fn(tmpHome, env);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+}
+
+function appendEntry(env, toolName, toolInput, response = {}) {
+  const r = spawnSync('node', [path.join(HOOKS_DIR, 'audit-log.js')], {
+    input: JSON.stringify({ tool_name: toolName, tool_input: toolInput, tool_response: response }),
+    encoding: 'utf8',
+    env,
+    timeout: 5000,
+  });
+  return { exitCode: r.status, stderr: r.stderr || '', stdout: r.stdout || '' };
+}
+
+test('first audit entry has prev=GENESIS', () => {
+  withTempAuditLog((home, env) => {
+    appendEntry(env, 'Bash', { command: 'ls' }, { exit_code: 0 });
+    const content = fs.readFileSync(path.join(home, '.claude/audit.log'), 'utf8').trim();
+    const entry = JSON.parse(content);
+    assert(entry.prev === '0'.repeat(64), `expected genesis prev, got ${entry.prev}`);
+    assert(typeof entry.hash === 'string' && entry.hash.length === 64,
+      `expected 64-char hash, got ${entry.hash}`);
+  });
+});
+
+test('subsequent entries chain forward', () => {
+  withTempAuditLog((home, env) => {
+    appendEntry(env, 'Bash', { command: 'ls' }, { exit_code: 0 });
+    appendEntry(env, 'Bash', { command: 'pwd' }, { exit_code: 0 });
+    const lines = fs.readFileSync(path.join(home, '.claude/audit.log'), 'utf8')
+      .trim().split('\n').map(l => JSON.parse(l));
+    assert(lines.length === 2, `expected 2 entries, got ${lines.length}`);
+    assert(lines[1].prev === lines[0].hash,
+      `chain break: prev=${lines[1].prev}, expected=${lines[0].hash}`);
+  });
+});
+
+test('each entry hash matches sha256 of its content sans hash', () => {
+  withTempAuditLog((home, env) => {
+    appendEntry(env, 'Bash', { command: 'whoami' }, { exit_code: 0 });
+    const line = fs.readFileSync(path.join(home, '.claude/audit.log'), 'utf8').trim();
+    const entry = JSON.parse(line);
+    const { hash, ...rest } = entry;
+    const expected = crypto.createHash('sha256').update(JSON.stringify(rest)).digest('hex');
+    assert(hash === expected, `hash mismatch: stored=${hash}, expected=${expected}`);
+  });
+});
+
+test('verifier reports clean chain as intact', () => {
+  withTempAuditLog((home, env) => {
+    for (let i = 0; i < 5; i++) {
+      appendEntry(env, 'Bash', { command: `echo ${i}` }, { exit_code: 0 });
+    }
+    const verifier = path.join(__dirname, '..', 'scripts', 'verify-audit.js');
+    const r = spawnSync('node', [verifier, path.join(home, '.claude/audit.log')], {
+      encoding: 'utf8', timeout: 5000,
+    });
+    assert(r.status === 0, `expected verifier exit 0, got ${r.status}. stderr: ${r.stderr}`);
+    assert(r.stdout.includes('Chain intact'), `expected intact message: ${r.stdout}`);
+  });
+});
+
+test('verifier detects content tampering', () => {
+  withTempAuditLog((home, env) => {
+    appendEntry(env, 'Bash', { command: 'ls' }, { exit_code: 0 });
+    appendEntry(env, 'Bash', { command: 'pwd' }, { exit_code: 0 });
+    const logPath = path.join(home, '.claude/audit.log');
+    const lines = fs.readFileSync(logPath, 'utf8').trim().split('\n');
+    const entry = JSON.parse(lines[0]);
+    entry.command = 'evil';
+    lines[0] = JSON.stringify(entry);
+    fs.writeFileSync(logPath, lines.join('\n') + '\n');
+
+    const verifier = path.join(__dirname, '..', 'scripts', 'verify-audit.js');
+    const r = spawnSync('node', [verifier, logPath], { encoding: 'utf8', timeout: 5000 });
+    assert(r.status === 1, `expected verifier exit 1, got ${r.status}. stdout: ${r.stdout}`);
+    assert(r.stdout.includes('content-tampered') || r.stdout.includes('prev-mismatch'),
+      `expected tamper detection: ${r.stdout}`);
+  });
+});
+
+test('verifier detects entry deletion (prev mismatch)', () => {
+  withTempAuditLog((home, env) => {
+    appendEntry(env, 'Bash', { command: 'a' }, { exit_code: 0 });
+    appendEntry(env, 'Bash', { command: 'b' }, { exit_code: 0 });
+    appendEntry(env, 'Bash', { command: 'c' }, { exit_code: 0 });
+    const logPath = path.join(home, '.claude/audit.log');
+    const lines = fs.readFileSync(logPath, 'utf8').trim().split('\n');
+    const tampered = [lines[0], lines[2]];
+    fs.writeFileSync(logPath, tampered.join('\n') + '\n');
+
+    const verifier = path.join(__dirname, '..', 'scripts', 'verify-audit.js');
+    const r = spawnSync('node', [verifier, logPath], { encoding: 'utf8', timeout: 5000 });
+    assert(r.status === 1, `expected verifier exit 1, got ${r.status}`);
+    assert(r.stdout.includes('prev-mismatch'), `expected prev-mismatch: ${r.stdout}`);
   });
 });
 

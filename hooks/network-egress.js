@@ -20,6 +20,33 @@ const path = require('path');
 
 const ALLOWLIST_PATH = path.join(require('os').homedir(), '.claude', 'network-allowlist.json');
 
+// Known DNS-over-HTTPS providers. If any of these are on the allowlist they
+// can be used as a covert exfil channel: an agent encodes data into a
+// subdomain (e.g. `<base64-secret>.attacker.com`) and queries the DoH provider
+// for that name. The DoH provider faithfully forwards to the attacker's
+// authoritative DNS, who reads the encoded data from query logs. The egress
+// hook only sees a "harmless" HTTPS request to the allowlisted DoH host. We
+// surface a warning when this combination is configured so the operator knows
+// the channel exists. Not a hard block — some users have legitimate reasons
+// to allow these (DNS debugging, network-tools work).
+const KNOWN_DOH_HOSTS = new Set([
+  'cloudflare-dns.com',
+  'mozilla.cloudflare-dns.com',
+  'security.cloudflare-dns.com',
+  'dns.google',
+  'dns.google.com',
+  'dns.quad9.net',
+  'dns11.quad9.net',
+  'dns.adguard.com',
+  'dns.adguard-dns.com',
+  'doh.opendns.com',
+  'dns.nextdns.io',
+  'doh.cleanbrowsing.org',
+  'doh.dns.sb',
+  'doh.libredns.gr',
+  'doh.mullvad.net',
+]);
+
 const MAX_STDIN = 1024 * 1024;
 let data = '';
 process.stdin.setEncoding('utf8');
@@ -60,9 +87,30 @@ process.stdin.on('end', () => {
   const allowedDomains = Array.isArray(config.allowedDomains) ? config.allowedDomains : [];
   const allowLocalhost = config.allowLocalhost !== false;
   const warnOnVariableUrls = config.warnOnVariableUrls !== false;
+  const allowDohProviders = config.allowDohProviders === true;
 
   // Build domain set with wildcard subdomain support
   const domainSet = new Set(allowedDomains.map(d => d.toLowerCase()));
+
+  // DoH provider tripwire — surface to stderr (visible to operator in
+  // session output) when an allowlisted domain is a known DoH provider.
+  // Operators who genuinely need this can suppress with allowDohProviders:
+  // true in network-allowlist.json.
+  if (!allowDohProviders) {
+    const dohOnAllowlist = [];
+    for (const d of domainSet) {
+      if (KNOWN_DOH_HOSTS.has(d)) dohOnAllowlist.push(d);
+    }
+    if (dohOnAllowlist.length > 0) {
+      process.stderr.write(
+        '[network-egress] WARNING: known DNS-over-HTTPS provider on allowlist: ' +
+        dohOnAllowlist.join(', ') + '\n' +
+        'These can be used for covert exfiltration via DNS tunneling. To suppress\n' +
+        'this warning if intentional, add "allowDohProviders": true to\n' +
+        '~/.claude/network-allowlist.json.\n'
+      );
+    }
+  }
 
   function isDomainAllowed(domain) {
     const d = domain.toLowerCase();

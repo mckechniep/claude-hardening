@@ -33,6 +33,7 @@ const SECRET_PATTERNS = [
   // Slack
   { name: 'Slack bot token',          pattern: /\bxoxb-[0-9]+-[0-9]+-[A-Za-z0-9]+\b/ },
   { name: 'Slack user token',         pattern: /\bxoxp-[0-9]+-[0-9]+-[0-9]+-[A-Za-z0-9]+\b/ },
+  { name: 'Slack webhook URL',        pattern: /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+/ },
 
   // Stripe
   { name: 'Stripe secret key',        pattern: /\bsk_live_[A-Za-z0-9]{24,}\b/ },
@@ -41,6 +42,23 @@ const SECRET_PATTERNS = [
   // Twilio
   { name: 'Twilio account SID',       pattern: /\bAC[a-f0-9]{32}\b/ },
   { name: 'Twilio auth token',        pattern: /twilio[_-]?auth[_-]?token\s*[:=]\s*['"]?[a-f0-9]{32}['"]?/i },
+
+  // Google Cloud / Firebase
+  { name: 'Google API key',           pattern: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+  { name: 'GCP service account JSON', pattern: /"type"\s*:\s*"service_account"[^{}]*"private_key"\s*:\s*"-----BEGIN/ },
+  { name: 'GCP OAuth client secret',  pattern: /\bGOCSPX-[A-Za-z0-9_-]{28}\b/ },
+
+  // Azure
+  { name: 'Azure storage key',        pattern: /AccountKey=[A-Za-z0-9+/=]{88}/ },
+  { name: 'Azure connection string',  pattern: /DefaultEndpointsProtocol=https?;AccountName=[A-Za-z0-9]+;AccountKey=/ },
+
+  // Package registry / dev tokens
+  { name: 'npm publish token',        pattern: /\bnpm_[A-Za-z0-9]{36}\b/ },
+  { name: 'HuggingFace token',        pattern: /\bhf_[A-Za-z0-9]{34,40}\b/ },
+  { name: 'Vercel token',             pattern: /\b[A-Za-z0-9]{24}\.vercel\.app[^\s]*?\?token=/ },
+
+  // JWT (structural — header.payload.signature, all base64url)
+  { name: 'JSON Web Token',           pattern: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/ },
 
   // Private key blocks
   { name: 'PEM private key',          pattern: /-----BEGIN\s+(RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/ },

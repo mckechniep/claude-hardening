@@ -17,5 +17,6 @@
     "api.anthropic.com"
   ],
   "allowLocalhost": true,
-  "warnOnVariableUrls": true
+  "warnOnVariableUrls": true,
+  "allowDohProviders": false
 }
