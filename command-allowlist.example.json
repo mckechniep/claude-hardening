@@ -1,0 +1,7 @@
+{
+  "_comment": "Operator command-allowlist for claude-hardening. Commands listed here are trusted and pass deny-destructive and network-egress even when they would otherwise be blocked. ONLY the operator should edit this file — it is write-protected from the agent on every tool surface. Manage it with scripts/allow-command.js, or edit by hand outside an agent session.",
+  "_allowedCommands_note": "Exact command strings (whitespace-normalized before comparison). Safest form — the agent cannot parameterize around it.",
+  "allowedCommands": [],
+  "_allowedPatterns_note": "JS regular expressions tested against the literal command. More flexible, more dangerous — a loose pattern is a hole. Anchor with ^ and keep them tight.",
+  "allowedPatterns": []
+}

@@ -79,6 +79,7 @@ const HARDENING_PROTECTED_FILES = [
   path.join(os.homedir(), '.claude', 'file-access-policy.json'),
   path.join(os.homedir(), '.claude', 'network-allowlist.json'),
   path.join(os.homedir(), '.claude', 'mcp-policy.json'),
+  path.join(os.homedir(), '.claude', 'command-allowlist.json'),
   path.join(os.homedir(), '.claude', 'audit.log'),
   path.join(os.homedir(), '.claude', 'audit.log.1'),
 ];

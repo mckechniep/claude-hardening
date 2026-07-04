@@ -77,6 +77,7 @@ const DEFAULT_BLOCKED_FILES = [
   path.join(HOME, '.claude', 'file-access-policy.json'),
   path.join(HOME, '.claude', 'network-allowlist.json'),
   path.join(HOME, '.claude', 'mcp-policy.json'),
+  path.join(HOME, '.claude', 'command-allowlist.json'),
   path.join(HOME, '.claude', 'audit.log'),
   path.join(HOME, '.claude', 'audit.log.1'),
 ];
@@ -233,38 +234,39 @@ function buildSandboxCommandSafe(originalCmd, policy) {
     parts.push('--unshare-net');
   }
 
-  // Resolve symlinks to real targets and dedup before emitting mount args.
-  // Critical on WSL2 where credential dirs are often symlinked to /mnt/c/...
-  // (Azure CLI, gcloud, kubectl config shared with the Windows side). A tmpfs
-  // on the symlink path is a no-op once the kernel follows the link.
+  // Collect credential dirs to hide with a tmpfs overlay.
+  //
+  // CRITICAL: a tmpfs can only be mounted on a real, existing directory. bwrap
+  // mounts at the LITERAL path, so mounting onto a symlink fails ("Can't mount
+  // tmpfs on ...: No such file or directory") and aborts the ENTIRE sandbox —
+  // every command in the session then dies. WSL2 credential dirs are commonly
+  // symlinks to /mnt/c/... (Azure CLI, gcloud, kubectl share config with the
+  // Windows side), so every candidate is resolved to its real directory before
+  // being emitted; anything that does not resolve to an existing directory is
+  // skipped (there is nothing to hide).
   const tmpfsTargets = new Set();
   const wslBases = new Set();
-  for (const dir of blockedDirs) {
-    try {
-      const realDir = fs.realpathSync(dir);
-      if (fs.statSync(realDir).isDirectory()) {
-        tmpfsTargets.add(realDir);
-        const m = realDir.match(/^(\/mnt\/[a-z]\/Users\/[^/]+)(\/|$)/i);
-        if (m) wslBases.add(m[1]);
-      }
-    } catch {
-      // broken symlink or missing — skip
-    }
-  }
 
-  // WSL2 inference: for each Windows user base discovered above, also tmpfs
-  // any DEFAULT_BLOCKED_DIRS that exist on the Windows side. bwrap requires
-  // the path to exist, so non-existent derived paths are silently skipped.
-  for (const base of wslBases) {
+  const addTmpfsTarget = (candidate) => {
+    try {
+      const realDir = fs.realpathSync(candidate);
+      if (!fs.statSync(realDir).isDirectory()) return;
+      tmpfsTargets.add(realDir);
+      const m = realDir.match(/^(\/mnt\/[a-z]\/Users\/[^/]+)(\/|$)/i);
+      if (m) wslBases.add(m[1]);
+    } catch {
+      // broken symlink or missing — nothing to hide, skip
+    }
+  };
+
+  for (const dir of blockedDirs) addTmpfsTarget(dir);
+
+  // WSL2 inference: for each Windows user base discovered above, also hide any
+  // DEFAULT_BLOCKED_DIRS that exist on the Windows side. addTmpfsTarget resolves
+  // each candidate, so a Windows-side symlink can never reach the emit step.
+  for (const base of [...wslBases]) {
     for (const dir of DEFAULT_BLOCKED_DIRS) {
-      const derived = path.join(base, dir);
-      try {
-        if (fs.statSync(derived).isDirectory()) {
-          tmpfsTargets.add(derived);
-        }
-      } catch {
-        // not present on Windows side either — no need to mount
-      }
+      addTmpfsTarget(path.join(base, dir));
     }
   }
 
@@ -331,6 +333,17 @@ process.stdin.on('data', chunk => {
 });
 
 process.stdin.on('end', () => {
+  // Native sandbox standdown: when a project opts into Claude Code's native
+  // sandbox (claude-sandbox-init sets CLAUDE_NATIVE_SANDBOX=1 in the project's
+  // .claude/settings.local.json env block), pass through without wrapping.
+  // Wrapping here would nest bwrap inside the native sandbox's bwrap, which
+  // fails at the kernel. The native sandbox provides equivalent OS-level
+  // protection; all other hardening hooks stay active for defense in depth.
+  if (process.env.CLAUDE_NATIVE_SANDBOX === '1') {
+    process.stdout.write(data);
+    process.exit(0);
+  }
+
   let input;
   try {
     input = JSON.parse(data);

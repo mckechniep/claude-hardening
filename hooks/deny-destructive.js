@@ -13,6 +13,39 @@
 
 'use strict';
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+// Operator command-allowlist: an explicit "I trust this command, run it"
+// escape hatch for the human. Only the operator can populate this file — it is
+// protected from agent writes by file-access.js, sandbox-exec.js and
+// mcp-guard.js, so a (possibly prompt-injected) agent cannot allowlist its own
+// destructive command. Exact matches are whitespace-normalized; patterns are
+// raw JS regex tested against the literal command.
+const COMMAND_ALLOWLIST_PATH = process.env.CLAUDE_HARDENING_CMD_ALLOWLIST
+  || path.join(os.homedir(), '.claude', 'command-allowlist.json');
+
+function isOperatorAllowed(cmd) {
+  let cfg;
+  try {
+    cfg = JSON.parse(fs.readFileSync(COMMAND_ALLOWLIST_PATH, 'utf8'));
+  } catch {
+    return false;
+  }
+  const norm = (s) => String(s).replace(/\s+/g, ' ').trim();
+  const target = norm(cmd);
+  const exact = Array.isArray(cfg.allowedCommands) ? cfg.allowedCommands : [];
+  for (const e of exact) {
+    if (norm(e) === target) return true;
+  }
+  const patterns = Array.isArray(cfg.allowedPatterns) ? cfg.allowedPatterns : [];
+  for (const p of patterns) {
+    try { if (new RegExp(p).test(cmd)) return true; } catch { /* bad regex — skip */ }
+  }
+  return false;
+}
+
 const MAX_STDIN = 1024 * 1024;
 let data = '';
 process.stdin.setEncoding('utf8');
@@ -35,6 +68,17 @@ process.stdin.on('end', () => {
 
   const cmd = (input.tool_input?.command || '').trim();
   if (!cmd) {
+    process.stdout.write(data);
+    process.exit(0);
+  }
+
+  // Operator override: the human explicitly trusted this command. Runs before
+  // every tier so it can release even a hard-block. Only the operator can add
+  // an entry (the allowlist file is agent-unwritable), so this is safe.
+  if (isOperatorAllowed(cmd)) {
+    process.stderr.write(
+      '[deny-destructive] ALLOWED by operator command-allowlist: ' + cmd.substring(0, 200) + '\n'
+    );
     process.stdout.write(data);
     process.exit(0);
   }
@@ -86,13 +130,19 @@ process.stdin.on('end', () => {
   // ── TIER 1: HARD BLOCK ──────────────────────────────────────────────
   // These are never legitimate when run by an AI agent autonomously.
 
+  // Flag cluster that is BOTH recursive (-r / -R / --recursive) and force
+  // (-f / --force): a single cluster (-rf, -fr, -Rf) or the two long flags in
+  // either order. Note the [rR] — plain `r` alone missed `rm -Rf /`, since
+  // capital R is also recursive. Shared by the rm rules below.
+  const RM_RF = '(?:-[a-zA-Z]*[rR][a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*[rR]|--recursive\\b.*--force|--force\\b.*--recursive)';
+
   const hardBlock = [
-    { pattern: /\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|--recursive\b.*--force|-[a-zA-Z]*f[a-zA-Z]*r)\s+[/~]/, desc: 'recursive force-delete at root or home' },
+    { pattern: new RegExp('\\brm\\s+' + RM_RF + '\\s+[/~]'), desc: 'recursive force-delete at root or home' },
     // Catch `rm -rf .`, `rm -rf ..`, `rm -rf ./`, `rm -rf ./*`, `rm -rf ../*`.
     // These wipe the current directory or its parent — usually the project.
-    { pattern: /\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|--recursive\b.*--force|-[a-zA-Z]*f[a-zA-Z]*r)\s+\.{1,2}(\/(\*)?)?(\s|$)/, desc: 'recursive force-delete current/parent directory' },
+    { pattern: new RegExp('\\brm\\s+' + RM_RF + '\\s+\\.{1,2}(\\/(\\*)?)?(\\s|$)'), desc: 'recursive force-delete current/parent directory' },
     // Wildcard recursive delete anywhere in the command (was anchored to end-of-line).
-    { pattern: /\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|--recursive\b.*--force|-[a-zA-Z]*f[a-zA-Z]*r)\s+(?:[^\s]+\s+)*\*/, desc: 'recursive force-delete wildcard' },
+    { pattern: new RegExp('\\brm\\s+' + RM_RF + '\\s+(?:[^\\s]+\\s+)*\\*'), desc: 'recursive force-delete wildcard' },
     { pattern: /\bmkfs\b/, desc: 'filesystem format' },
     { pattern: /\bdd\s+if=/, desc: 'raw disk write' },
     { pattern: /:\(\)\{\s*:\|:&\s*\}\s*;/, desc: 'fork bomb' },
@@ -126,6 +176,13 @@ process.stdin.on('end', () => {
   // instruct the user to run them manually with the ! prefix.
 
   const warnStop = [
+    // Recursive-force rm whose target is a shell variable or command
+    // substitution ($HOME, ${HOME}, "$(...)"). The literal expansion is
+    // unknowable at hook time — it could be `/` or `~` — so we stop and let the
+    // operator run it via `!` or add it to the command-allowlist. The target is
+    // anchored to the immediate argument (optionally after more flags) so a
+    // benign `rm -rf ./build && echo $DONE` does not trip it.
+    { pattern: new RegExp('\\brm\\s+' + RM_RF + '(?:\\s+-{1,2}[\\w-]+)*\\s+\\$'), desc: 'recursive delete with unresolved variable/substitution target' },
     { pattern: /\bsudo\b/, desc: 'privilege escalation (sudo)' },
     { pattern: /\bgit\s+push\s+.*--force\b/, desc: 'force push' },
     { pattern: /\bgit\s+push\s+-f\b/, desc: 'force push (-f)' },
