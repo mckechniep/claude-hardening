@@ -102,8 +102,24 @@ const DEFAULT_BLOCKED_FILES = [
   /^passwd$/, /^shadow$/, /^sudoers$/,
 ];
 
+// Meta-attack closure on the MCP surface: an MCP filesystem/write tool must
+// not be able to rewrite the kit's own config (which would silently disable
+// guards) or the audit log. file-access.js and sandbox-exec.js already block
+// these on the Bash/file surfaces; mirror them here so MCP can't route around.
+const HARDENING_PROTECTED_FILES = [
+  path.join(HOME, '.claude', 'settings.json'),
+  path.join(HOME, '.claude', 'settings.local.json'),
+  path.join(HOME, '.claude', 'file-access-policy.json'),
+  path.join(HOME, '.claude', 'network-allowlist.json'),
+  path.join(HOME, '.claude', 'mcp-policy.json'),
+  path.join(HOME, '.claude', 'command-allowlist.json'),
+  path.join(HOME, '.claude', 'audit.log'),
+  path.join(HOME, '.claude', 'audit.log.1'),
+];
+
 const DEFAULT_BLOCKED_ABSOLUTE = [
   '/etc/passwd', '/etc/shadow', '/etc/sudoers', '/etc/master.passwd',
+  ...HARDENING_PROTECTED_FILES,
 ];
 
 // --- Secret patterns (mirror secret-scan.js) ------------------------

@@ -12,6 +12,7 @@ SETTINGS="${CLAUDE_DIR}/settings.json"
 ALLOWLIST="${CLAUDE_DIR}/network-allowlist.json"
 FILE_POLICY="${CLAUDE_DIR}/file-access-policy.json"
 MCP_POLICY="${CLAUDE_DIR}/mcp-policy.json"
+CMD_ALLOWLIST="${CLAUDE_DIR}/command-allowlist.json"
 AUDIT_LOG="${CLAUDE_DIR}/audit.log"
 
 HOOK_FILES=(
@@ -28,6 +29,7 @@ HOOK_FILES=(
 CLI_FILES=(
   test-domain.js
   allow-domain.js
+  allow-command.js
 )
 
 # Hook IDs installed by claude-hardening (used to surgically remove from settings.json)
@@ -118,7 +120,7 @@ fi
 if [ "$cli_removed" -eq 0 ]; then
   echo "  -> No CLI scripts found — already removed or never installed"
 fi
-echo "  -> Note: any test-domain.js.bak.* / allow-domain.js.bak.* backups are kept."
+echo "  -> Note: any test-domain.js.bak.* / allow-domain.js.bak.* / allow-command.js.bak.* backups are kept."
 echo "         Remove manually if unwanted: rm $SCRIPTS_DIR/*.bak.*"
 
 # ── Step 2: Restore or clean settings.json ───────────────────────────
@@ -159,7 +161,7 @@ fi
 
 echo "[3/4] Config files..."
 
-for cfg_file in "$ALLOWLIST" "$FILE_POLICY" "$MCP_POLICY"; do
+for cfg_file in "$ALLOWLIST" "$FILE_POLICY" "$MCP_POLICY" "$CMD_ALLOWLIST"; do
   if [ -f "$cfg_file" ]; then
     echo ""
     read -rp "  Remove $cfg_file? [y/N] " cfg_answer

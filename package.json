@@ -1,7 +1,7 @@
 {
   "name": "claude-hardening",
-  "version": "0.3.1",
-  "description": "Hardening kit for Claude Code — hooks that block destructive commands, control network egress, protect credentials, inspect MCP tool calls, produce a tamper-evident audit log, and an operator CLI for managing the network allowlist",
+  "version": "0.4.0",
+  "description": "Hardening kit for Claude Code — hooks that block destructive commands, control network egress, protect credentials, inspect MCP tool calls, produce a tamper-evident audit log, and an operator CLI for managing the network allowlist and trusted commands",
   "license": "MIT",
   "engines": {
     "node": ">=18"
@@ -10,6 +10,7 @@
     "test": "node tests/run-tests.js",
     "verify-audit": "node scripts/verify-audit.js",
     "test-domain": "node scripts/test-domain.js",
-    "allow-domain": "node scripts/allow-domain.js"
+    "allow-domain": "node scripts/allow-domain.js",
+    "allow-command": "node scripts/allow-command.js"
   }
 }

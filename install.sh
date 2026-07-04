@@ -12,10 +12,11 @@ SETTINGS="${CLAUDE_DIR}/settings.json"
 ALLOWLIST="${CLAUDE_DIR}/network-allowlist.json"
 FILE_POLICY="${CLAUDE_DIR}/file-access-policy.json"
 MCP_POLICY="${CLAUDE_DIR}/mcp-policy.json"
+CMD_ALLOWLIST="${CLAUDE_DIR}/command-allowlist.json"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 HOOK_NAMES=(sandbox-exec deny-destructive network-egress git-guard file-access secret-scan mcp-guard audit-log)
-CLI_SCRIPTS=(test-domain allow-domain)
+CLI_SCRIPTS=(test-domain allow-domain allow-command)
 
 echo "Claude Code Hardening Kit"
 echo "========================="
@@ -83,6 +84,7 @@ echo ""
 echo "  CLI usage (add these aliases to ~/.zshrc or ~/.bashrc):"
 echo "    alias test-domain='node $SCRIPTS_DIR/test-domain.js'"
 echo "    alias allow-domain='node $SCRIPTS_DIR/allow-domain.js'"
+echo "    alias allow-command='node $SCRIPTS_DIR/allow-command.js'"
 echo ""
 
 echo "[4/8] Installing config files..."
@@ -116,6 +118,13 @@ if [ -f "$MCP_POLICY" ]; then
 else
   cp "$SCRIPT_DIR/mcp-policy.example.json" "$MCP_POLICY"
   echo "  -> $MCP_POLICY"
+fi
+
+if [ -f "$CMD_ALLOWLIST" ]; then
+  echo "  -> $CMD_ALLOWLIST already exists — skipping (won't overwrite)"
+else
+  cp "$SCRIPT_DIR/command-allowlist.example.json" "$CMD_ALLOWLIST"
+  echo "  -> $CMD_ALLOWLIST"
 fi
 
 echo "[5/8] Configuring settings.json..."
